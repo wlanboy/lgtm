@@ -302,8 +302,7 @@ Kurzzusammenfassung: Grafana Alloy wird als DaemonSet im Cluster deployed und se
 │   └── tempo.yaml              # Tempo Distributor, Ingester, Metrics Generator
 ├── shared/
 │   ├── config.alloy            # Alloy Pipeline (Traces, Logs, Docker, Host-Metriken)
-│   ├── dashboards/             # Provisionierte Grafana Dashboard JSONs
-│   ├── grafana-dashboards.yaml # Grafana Dashboard-Provisioning
+│   ├── dashboards/             # Grafana Dashboard-Provisioning (dashboards.yaml) + Dashboard JSONs
 │   ├── grafana-datasources.yaml# Grafana Datasource-Provisioning
 │   └── prometheus.yaml         # Prometheus Scrape-Config
 ├── kubernetes/
