@@ -14,8 +14,6 @@ services:
   memcached:
     image: memcached:1.6
     container_name: memcached
-    ports:
-      - "11211:11211"
     environment:
       - MEMCACHED_MAX_MEMORY=64m  # Set the maximum memory usage
       - MEMCACHED_THREADS=4       # Number of threads to use
@@ -34,8 +32,10 @@ services:
       - "4318:4318"  # otlp http
       - "9411:9411"   # zipkin
     depends_on:
-      - init
-      - memcached
+      init:
+        condition: service_completed_successfully
+      memcached:
+        condition: service_started
 
   k6-tracing:
     image: ghcr.io/grafana/xk6-client-tracing:v0.0.9
