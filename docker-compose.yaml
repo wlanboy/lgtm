@@ -38,7 +38,7 @@ services:
         condition: service_started
 
   k6-tracing:
-    image: ghcr.io/grafana/xk6-client-tracing:v0.0.9
+    image: ghcr.io/grafana/xk6-client-tracing:v0.0.10
     environment:
       - ENDPOINT=tempo:4317
     restart: always
