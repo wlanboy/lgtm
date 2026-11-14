@@ -17,18 +17,32 @@ spec:
       serviceAccountName: alloy
       tolerations:
         - operator: Exists
+      securityContext:
+        # Das Image startet als root, legt aber den User alloy (UID/GID 473) an.
+        # Pod-Logs kommen über die Kubernetes-API, ein hostPath auf /var/log ist nicht nötig.
+        runAsNonRoot: true
+        runAsUser: 473
+        runAsGroup: 473
+        fsGroup: 473
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: alloy
-          image: {{ .Values.alloy.image }}
+          image: {{ .Values.alloy.image | default (printf "grafana/alloy:v%s" .Chart.AppVersion) }}
           args:
             - run
             - --server.http.listen-addr=0.0.0.0:12345
+            - --storage.path=/tmp/alloy
             - /etc/alloy/config.alloy
           env:
             - name: NODE_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
           ports:
             - containerPort: 12345
               name: ui
@@ -36,16 +50,36 @@ spec:
               name: otlp-grpc
             - containerPort: 4318
               name: otlp-http
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            # bewusst /-/ready statt /-/healthy: /-/healthy liefert 500, sobald eine
+            # Komponente unhealthy ist, und würde den Pod dann neu starten
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.alloy.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: config
               mountPath: /etc/alloy
-            - name: varlog
-              mountPath: /var/log
-              readOnly: true
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: config
           configMap:
             name: alloy-config
-        - name: varlog
-          hostPath:
-            path: /var/log
+        - name: tmp
+          emptyDir: {}

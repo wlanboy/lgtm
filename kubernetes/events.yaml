@@ -1,0 +1,97 @@
+# Kubernetes-Events -> Loki
+# Eigenes Deployment mit genau einem Replica. Im DaemonSet würde jeder Pod alle
+# Events des Clusters senden. Nutzt die ServiceAccount "alloy" aus rbac.yaml
+# (Regel für events).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-events-config
+  namespace: monitoring
+data:
+  config.alloy: |
+
+    loki.source.kubernetes_events "events" {
+      job_name   = "integrations/kubernetes/eventhandler"
+      log_format = "logfmt"
+      forward_to = [loki.write.loki.receiver]
+    }
+
+    loki.write "loki" {
+      endpoint {
+        url = "http://<LGTM-HOST>:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloy-events
+  namespace: monitoring
+spec:
+  replicas: 1
+  # Recreate statt RollingUpdate: zwei gleichzeitige Pods würden Events doppelt senden
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alloy-events
+  template:
+    metadata:
+      labels:
+        app: alloy-events
+    spec:
+      serviceAccountName: alloy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 473
+        runAsGroup: 473
+        fsGroup: 473
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alloy
+          image: grafana/alloy:v1.18.1
+          args:
+            - run
+            - --server.http.listen-addr=0.0.0.0:12345
+            - --storage.path=/tmp/alloy
+            - /etc/alloy/config.alloy
+          ports:
+            - containerPort: 12345
+              name: ui
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+            # Storage-Pfad mit der Positions-Datei der Komponente
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-events-config
+        - name: tmp
+          emptyDir: {}

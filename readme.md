@@ -37,16 +37,18 @@ Anwendung / k6-tracing
 
 ## Komponenten
 
-| Service | Image | Version | Beschreibung |
-|---|---|---|---|
-| **Grafana** | `grafana/grafana` | 13.0.1 | Visualisierung, Dashboards, Explore |
-| **Loki** | `grafana/loki` | 3.7.1 | Log-Aggregation und -Abfrage |
-| **Tempo** | `grafana/tempo` | 2.10.4 | Distributed Tracing Backend |
-| **Prometheus** | `prom/prometheus` | v3.10.0 | Metriken-Scraping und -Speicherung |
-| **Alloy** | `grafana/alloy` | v1.15.1 | OTel Collector: OTLP→Tempo, Logs→Loki |
-| **Alertmanager** | `prom/alertmanager` | v0.32.0 | Alert-Routing und -Benachrichtigung |
-| **Memcached** | `memcached` | 1.6 | Cache für Tempo Frontend-Search |
-| **k6-tracing** *(optional)* | `xk6-client-tracing` | v0.0.9 | Synthetischer Trace-Generator |
+| Service | Image | Beschreibung |
+|---|---|---|
+| **Grafana** | `grafana/grafana` | Visualisierung, Dashboards, Explore |
+| **Loki** | `grafana/loki` | Log-Aggregation und -Abfrage |
+| **Tempo** | `grafana/tempo` | Distributed Tracing Backend |
+| **Prometheus** | `prom/prometheus` | Metriken-Scraping und -Speicherung |
+| **Alloy** | `grafana/alloy` | OTel Collector: OTLP→Tempo, Logs→Loki |
+| **Alertmanager** | `prom/alertmanager` | Alert-Routing und -Benachrichtigung |
+| **Memcached** | `memcached` | Cache für Tempo Frontend-Search |
+| **k6-tracing** *(optional)* | `xk6-client-tracing` | Synthetischer Trace-Generator |
+
+Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml).
 
 ### k6-tracing (optional)
 

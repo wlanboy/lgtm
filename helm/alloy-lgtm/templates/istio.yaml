@@ -1,40 +1,7 @@
 {{- if .Values.istio.enabled }}
-# Service: macht Alloy OTLP-Endpoint clusterweit erreichbar (für Istio Tracing)
-apiVersion: v1
-kind: Service
-metadata:
-  name: alloy-otlp
-  namespace: {{ .Values.namespace }}
-spec:
-  selector:
-    app: alloy
-  ports:
-    - name: grpc-otlp
-      port: 4317
-      targetPort: 4317
-    - name: http-otlp
-      port: 4318
-      targetPort: 4318
----
-{{- if .Values.istio.installMeshConfigPatch }}
-# Istio MeshConfig: registriert Alloy als OpenTelemetry-Tracing-Provider.
-# Achtung: überschreibt bestehende extensionProviders der istio-ConfigMap in istio-system.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: istio
-  namespace: istio-system
-data:
-  mesh: |
-    extensionProviders:
-    - name: alloy-otlp
-      opentelemetry:
-        service: alloy-otlp.{{ .Values.namespace }}.svc.cluster.local
-        port: 4317
----
-{{- end }}
 # Telemetry: aktiviert Tracing für alle Namespaces (mesh-weit).
 # Kann auf einzelne Namespaces eingeschränkt werden (metadata.namespace setzen).
+# Voraussetzung: extensionProvider "alloy-otlp" in der Istio-MeshConfig (siehe kubernetes.md).
 apiVersion: telemetry.istio.io/v1
 kind: Telemetry
 metadata:

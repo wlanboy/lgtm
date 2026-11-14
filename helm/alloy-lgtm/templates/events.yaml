@@ -1,0 +1,100 @@
+{{- $events := .Values.events | default dict }}
+{{- if $events.enabled }}
+{{- $config := trim (printf `
+// --- Kubernetes-Events -> Loki ---
+// Läuft als eigenes Deployment mit genau einem Replica. Im DaemonSet würde
+// jeder Pod alle Events des Clusters senden.
+
+loki.source.kubernetes_events "events" {
+  job_name   = "integrations/kubernetes/eventhandler"
+  log_format = "logfmt"
+  forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://%s:3100/loki/api/v1/push"
+  }
+}
+` .Values.lgtmHost) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-events-config
+  namespace: {{ .Values.namespace }}
+data:
+  config.alloy: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloy-events
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: 1
+  # Recreate statt RollingUpdate: zwei gleichzeitige Pods würden Events doppelt senden
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alloy-events
+  template:
+    metadata:
+      labels:
+        app: alloy-events
+      annotations:
+        checksum/config: {{ $config | sha256sum }}
+    spec:
+      serviceAccountName: alloy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 473
+        runAsGroup: 473
+        fsGroup: 473
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alloy
+          image: {{ .Values.alloy.image | default (printf "grafana/alloy:v%s" .Chart.AppVersion) }}
+          args:
+            - run
+            - --server.http.listen-addr=0.0.0.0:12345
+            - --storage.path=/tmp/alloy
+            - /etc/alloy/config.alloy
+          ports:
+            - containerPort: 12345
+              name: ui
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml ($events.resources | default (dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "memory" "256Mi"))) | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+            # Storage-Pfad mit der Positions-Datei der Komponente
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-events-config
+        - name: tmp
+          emptyDir: {}
+{{- end }}

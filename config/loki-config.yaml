@@ -3,7 +3,7 @@ auth_enabled: false
 server:
   http_listen_port: 3100
   grpc_listen_port: 9096
-  log_level: debug
+  log_level: info
   grpc_server_max_concurrent_streams: 1000
 
 common:
@@ -27,6 +27,14 @@ query_range:
 
 limits_config:
   metric_aggregation_enabled: true
+  # 7 Tage: Logs werden oft für Rückblicke über mehrere Tage gebraucht und sind
+  # deutlich kleiner als Traces (Tempo: 24h, config/tempo.yaml).
+  retention_period: 7d
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
 
 schema_config:
   configs:

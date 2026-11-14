@@ -1,0 +1,18 @@
+# Service: OTLP-Endpunkt für Apps und Istio-Tracing, unabhängig von istio.enabled.
+# internalTrafficPolicy: Local leitet jeden Aufruf an den Alloy-Pod auf demselben Node.
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy-otlp
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app: alloy
+  internalTrafficPolicy: Local
+  ports:
+    - name: grpc-otlp
+      port: 4317
+      targetPort: 4317
+    - name: http-otlp
+      port: 4318
+      targetPort: 4318

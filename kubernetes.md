@@ -18,7 +18,7 @@ Kein separater Prometheus, kein Promtail, kein Jaeger-Agent — Alloy übernimmt
 │  │ │      │ │  │ │      │ │  │ │      │ │    (1x pro Node)  │
 │  │ └──┬───┘ │  │ └──┬───┘ │  │ └──┬───┘ │                   │
 │  │    │     │  │    │     │  │    │     │                   │
-│  │ Pod-Logs │  │ Pod-Logs │  │ Pod-Logs │  ← /var/log       │
+│  │ Pod-Logs │  │ Pod-Logs │  │ Pod-Logs │  ← K8s-API        │
 │  │ kubelet  │  │ kubelet  │  │ kubelet  │  ← :10250         │
 │  │ cAdvisor │  │ cAdvisor │  │ cAdvisor │  ← :10250/cadvis  │
 │  └──────────┘  └──────────┘  └──────────┘                   │
@@ -57,6 +57,7 @@ Kein separater Prometheus, kein Promtail, kein Jaeger-Agent — Alloy übernimmt
 | Container-Metriken | kubelet `/metrics/cadvisor` | `prometheus.scrape` | Prometheus |
 | App-Metriken | Pods mit Annotation | `prometheus.scrape` | Prometheus |
 | Traces | Apps via OTLP | `otelcol.receiver.otlp` | Tempo |
+| Kubernetes-Events | Kubernetes API (ganzer Cluster) | `loki.source.kubernetes_events` (Deployment `alloy-events`) | Loki |
 
 ---
 
@@ -66,7 +67,6 @@ Kein separater Prometheus, kein Promtail, kein Jaeger-Agent — Alloy übernimmt
 
 Alloy läuft als **ein Pod pro Node**. Damit hat jeder Alloy-Pod direkten Zugriff auf:
 - die lokale kubelet-API (`NODE_IP:10250`) für Node- und Container-Metriken
-- `/var/log` des Hosts für Node-System-Logs
 - die Kubernetes-API für Pod-Log-Streaming aller Container auf dem Node
 
 Alternativ zu einem eigenen Prometheus im Cluster wird hier **remote_write** genutzt: Alloy scraped die Metriken und schreibt sie direkt in den externen Prometheus-Stack. Das vermeidet eine doppelte Prometheus-Instanz.
@@ -75,9 +75,17 @@ Alternativ zu einem eigenen Prometheus im Cluster wird hier **remote_write** gen
 
 Alloy benötigt Leserechte auf die Kubernetes-API, um Pod- und Service-Metadaten für Labels (namespace, pod, app) abzufragen. Der ClusterRole werden nur `get`, `list`, `watch` Rechte erteilt — keine Schreibrechte.
 
+Für die Kubelet-Scrapes reicht `get` auf `nodes/metrics`. Der Kubelet bildet `/metrics` und alles unter `/metrics/` (also auch `/metrics/cadvisor`) auf diese Subresource ab. `nodes/proxy` ist bewusst nicht vergeben, weil es die gesamte Kubelet-API freigibt, einschließlich Befehlsausführung in Containern. Pod-Logs laufen über den API-Server und brauchen `pods/log`. Für `alloy-events` kommen `get`, `list`, `watch` auf `events` der Core-API hinzu (die Komponente liest `core/v1`-Events, nicht `events.k8s.io`).
+
 ### Pod-Logs
 
 `loki.source.kubernetes` streamt Logs direkt über die Kubernetes-API (kein Dateisystem-Zugriff nötig). Labels wie `namespace`, `pod`, `container` und `app` werden automatisch aus den Pod-Metadaten befüllt und sind in Grafana/Loki sofort filterbar.
+
+Jeder Alloy-Pod erfasst nur die Pods auf seinem eigenen Node. Dazu filtern die `discovery.kubernetes`-Blöcke per Field-Selector `spec.nodeName=` + `sys.env("NODE_NAME")`, die Variable setzt das DaemonSet per Downward API. Ohne den Filter liefert jeder Alloy-Pod die Logs und Metriken des ganzen Clusters, jede Logzeile käme dann so oft in Loki an, wie der Cluster Nodes hat.
+
+### Kubernetes-Events
+
+Events wie `FailedScheduling`, `BackOff` oder fehlgeschlagene Image-Pulls holt `loki.source.kubernetes_events` aus der API und schreibt sie nach Loki (Label `job="integrations/kubernetes/eventhandler"`, `namespace` des betroffenen Objekts, Format `logfmt`). Die Komponente darf nur einmal im Cluster laufen, sonst landet jedes Event mehrfach in Loki. Sie läuft deshalb nicht im DaemonSet, sondern im eigenen Deployment `alloy-events` mit einem Replica und Update-Strategie `Recreate` ([kubernetes/events.yaml](kubernetes/events.yaml)). Mit Alloy-Clustering könnte die Komponente auch im DaemonSet laufen, dafür bräuchte das DaemonSet aber einen Peer-Service und Cluster-Flags. Die Positions-Datei liegt im `emptyDir`; nach einem Neustart des Pods können Events der letzten Stunde (Event-TTL) erneut ankommen.
 
 ### App-Metriken per Annotation
 
@@ -85,7 +93,11 @@ Pods werden nur dann gescraped, wenn sie die Annotation `prometheus.io/scrape: "
 
 ### Traces
 
-Alloy öffnet einen OTLP-Receiver (gRPC :4317, HTTP :4318) auf jedem Node. Apps referenzieren den Node per `status.hostIP` und senden Traces direkt an den lokalen Alloy, der sie an Tempo weiterleitet.
+Alloy öffnet einen OTLP-Receiver (gRPC :4317, HTTP :4318) auf jedem Node. Apps senden Traces an den Service `alloy-otlp.<namespace>.svc:4317` (Default-Namespace `monitoring`). Der Service steht auf `internalTrafficPolicy: Local` und leitet jeden Aufruf an den Alloy-Pod auf demselben Node, der die Traces an Tempo weiterleitet. Ist dieser Pod nicht bereit, gehen die Spans verloren, ein Ausweichen auf andere Nodes gibt es nicht.
+
+### Sicherheit des DaemonSets
+
+Der Alloy-Container läuft als User `alloy` (UID/GID 473 aus dem Image) mit `readOnlyRootFilesystem`, ohne Capabilities, mit `allowPrivilegeEscalation: false` und `seccompProfile: RuntimeDefault`. Alloy schreibt seinen Zustand (`--storage.path=/tmp/alloy`) in ein `emptyDir`. Einen hostPath auf `/var/log` gibt es nicht, weil Pod-Logs über die Kubernetes-API kommen. Readiness- und Liveness-Probe fragen `/-/ready` auf Port 12345 ab. `/-/healthy` eignet sich nicht als Liveness-Probe, weil es schon bei einer einzelnen fehlerhaften Komponente 500 liefert.
 
 ---
 
@@ -94,7 +106,7 @@ Alloy öffnet einen OTLP-Receiver (gRPC :4317, HTTP :4318) auf jedem Node. Apps 
 ### Voraussetzungen
 
 - LGTM-Stack läuft und ist vom Cluster aus erreichbar
-- `<LGTM-HOST>` in [kubernetes/configmap.yaml](kubernetes/configmap.yaml) ersetzen (2x Loki, Prometheus, Tempo)
+- `<LGTM-HOST>` in [kubernetes/configmap.yaml](kubernetes/configmap.yaml) (2x Loki, Prometheus, Tempo) und [kubernetes/events.yaml](kubernetes/events.yaml) (Loki) ersetzen
 
 ### Dateien
 
@@ -105,20 +117,24 @@ Alloy öffnet einen OTLP-Receiver (gRPC :4317, HTTP :4318) auf jedem Node. Apps 
 | [kubernetes/configmap.yaml](kubernetes/configmap.yaml) | Alloy-Konfiguration (Logs, Metriken, Traces) |
 | [kubernetes/configmap-with-istio.yaml](kubernetes/configmap-with-istio.yaml) | Alloy-Konfiguration inkl. Istio Envoy-Metriken (optional) |
 | [kubernetes/daemonset.yaml](kubernetes/daemonset.yaml) | Alloy DaemonSet (1x pro Node) |
+| [kubernetes/service.yaml](kubernetes/service.yaml) | `Service/alloy-otlp` (OTLP-Endpunkt, `internalTrafficPolicy: Local`) |
+| [kubernetes/events.yaml](kubernetes/events.yaml) | ConfigMap und Deployment `alloy-events` (Kubernetes-Events nach Loki, 1 Replica) |
 | [kubernetes/istio.yaml](kubernetes/istio.yaml) | Istio-Integration (optional, siehe unten) |
 | [kubernetes/istio-prometheus-tls.yaml](kubernetes/istio-prometheus-tls.yaml) | TLS-Origination für HTTPS-Prometheus (optional, siehe unten) |
 
 ### Anwenden
 
 ```bash
-# 1. LGTM-Host in der ConfigMap setzen
-sed -i 's/<LGTM-HOST>/192.168.1.100/g' kubernetes/configmap.yaml
+# 1. LGTM-Host in den ConfigMaps setzen
+sed -i 's/<LGTM-HOST>/192.168.1.100/g' kubernetes/configmap.yaml kubernetes/events.yaml
 
 # 2. Reihenfolge einhalten (Namespace zuerst, dann RBAC, dann Workloads)
 kubectl apply -f kubernetes/namespace.yaml
 kubectl apply -f kubernetes/rbac.yaml
 kubectl apply -f kubernetes/configmap.yaml
 kubectl apply -f kubernetes/daemonset.yaml
+kubectl apply -f kubernetes/service.yaml
+kubectl apply -f kubernetes/events.yaml
 
 # 3. Status prüfen
 kubectl -n monitoring get pods -l app=alloy
@@ -145,10 +161,14 @@ Alternativ zu den einzelnen YAML-Dateien unter [kubernetes/](kubernetes/) steht 
 |---|---|---|
 | `namespace` | `monitoring` | Ziel-Namespace |
 | `lgtmHost` | `192.168.1.100` | Host des externen LGTM-Stacks |
-| `alloy.image` | `grafana/alloy:v1.15.1` | Alloy-Image |
-| `istio.enabled` | `true` | Namespace-Label `istio-injection: enabled`, Envoy-Metriken in der Alloy-Config, `Service/alloy-otlp` + `Telemetry`-Ressourcen |
+| `alloy.image` | `""` | Optionaler Image-Override, leer = `grafana/alloy:v<appVersion>` (aktuell `v1.18.1`) |
+| `alloy.resources` | Requests `100m`/`128Mi`, Limit `512Mi` | Ressourcen des Alloy-Containers |
+| `istio.enabled` | `true` | Namespace-Label `istio-injection: enabled`, Envoy-Metriken in der Alloy-Config, `Telemetry`-Ressourcen. `Service/alloy-otlp` wird unabhängig davon immer angelegt |
 | `istio.samplingPercentage` | `10` | Trace-Sampling-Rate |
-| `istio.installMeshConfigPatch` | `false` | Deployt die ConfigMap `istio` in `istio-system` mit — **überschreibt bestehende `extensionProviders`**, vorher `kubectl get cm istio -n istio-system -o yaml` prüfen |
+| `events.enabled` | `true` | Deployment `alloy-events` für Kubernetes-Events nach Loki, inkl. RBAC-Regel für `events`. Fehlt der Key, ist es aus |
+| `events.resources` | Requests `50m`/`64Mi`, Limit `256Mi` | Ressourcen von `alloy-events` |
+
+Die Istio-MeshConfig (`extensionProviders`) verwaltet der Chart nicht, sie gehört in die Istio-Installation (siehe [Istio (optional)](#istio-optional)).
 
 ### Anwenden
 
@@ -264,7 +284,7 @@ kubectl -n monitoring logs -l app=alloy --tail=50
 Alloy hat eine eigene UI mit Pipeline-Graph — Port-Forward und im Graph-Tab auf rot markierte (fehlerhafte) Komponenten achten:
 
 ```bash
-kubectl -n monitoring port-forward svc/alloy-otlp 12345:12345
+kubectl -n monitoring port-forward daemonset/alloy 12345:12345
 # http://localhost:12345 öffnen
 ```
 
@@ -283,7 +303,7 @@ kubectl -n monitoring get pods -o jsonpath='{.items[*].spec.containers[*].name}'
 kubectl -n istio-system get telemetry
 ```
 
-> **Hinweis:** Das Namespace-Label `istio-injection: enabled` gilt für den gesamten `monitoring`-Namespace — also auch für die Alloy-Pods selbst. Da Alloy per Host-Network die kubelet-API abfragt und `/var/log` direkt liest, ist ein Envoy-Sidecar in den Alloy-Pods meist nicht gewünscht. Falls das vermieden werden soll, `sidecar.istio.io/inject: "false"` als Pod-Annotation im DaemonSet ergänzen.
+> **Hinweis:** Das Namespace-Label `istio-injection: enabled` gilt für den gesamten `monitoring`-Namespace — also auch für die Alloy-Pods selbst. Da Alloy die kubelet-API direkt über die Node-IP abfragt, ist ein Envoy-Sidecar in den Alloy-Pods meist nicht gewünscht. Falls das vermieden werden soll, `sidecar.istio.io/inject: "false"` als Pod-Annotation im DaemonSet ergänzen.
 
 `istioctl analyze` meldet u. a. Warnungen zur Port-Namenskonvention (`IST0118`), wenn Service-Ports nicht mit einem erkannten Protokoll-Präfix beginnen (`grpc-`, `http-`, `tcp-`, …). Die Ports von `Service/alloy-otlp` heißen deshalb `grpc-otlp` (4317) und `http-otlp` (4318) — ohne korrektes Präfix behandelt Istio den Traffic als generisches TCP und es fehlt L7-Telemetrie/Routing für diesen Port.
 
@@ -295,7 +315,11 @@ kubectl -n istio-system get telemetry
   ```
   {namespace="monitoring", app="alloy"}
   ```
-  bestätigt Alloys eigene Logs. Envoy Access-Logs (sobald `istio.installMeshConfigPatch=true` und `Telemetry/access-logs` aktiv sind) über `{namespace="istio-system"}` bzw. den jeweiligen App-Namespace abfragen.
+  bestätigt Alloys eigene Logs. Envoy Access-Logs (sobald `Telemetry/access-logs` aktiv ist) über `{namespace="istio-system"}` bzw. den jeweiligen App-Namespace abfragen.
+- **Events:** `kubectl -n monitoring get pods -l app=alloy-events` zeigt genau einen Pod. In Loki:
+  ```
+  {job="integrations/kubernetes/eventhandler"} | logfmt | type="Warning"
+  ```
 - **Traces:** eine Anfrage durch einen Mesh-Workload schicken, danach Grafana → Explore → Tempo nach dem Service-Namen suchen. Kommt nichts an: Erreichbarkeit von `http://<LGTM-HOST>:4317` aus einem Pod im Cluster testen (`curl` oder `otel-cli`).
 
 ---
@@ -348,7 +372,7 @@ http_requests_total{app="my-app"}
 
 ### Schritt 3: Traces senden (opt-in)
 
-Alloy läuft als DaemonSet auf jedem Node. Der OTLP-Endpunkt ist über `status.hostIP` erreichbar — kein Service-DNS nötig.
+Alloy läuft als DaemonSet auf jedem Node. Apps senden an den Service `alloy-otlp.<namespace>.svc` (hier `monitoring`). Wegen `internalTrafficPolicy: Local` landen die Traces beim Alloy-Pod auf demselben Node.
 
 ```yaml
 spec:
@@ -357,23 +381,21 @@ spec:
       containers:
         - name: my-app
           env:
-            - name: NODE_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.hostIP
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://$(NODE_IP):4317"
+              value: "http://alloy-otlp.monitoring.svc:4317"
             - name: OTEL_SERVICE_NAME
               value: "my-app"
-            - name: OTEL_RESOURCE_ATTRIBUTES
-              value: "namespace=$(MY_NAMESPACE)"
             - name: MY_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "namespace=$(MY_NAMESPACE)"
 ```
 
-Unterstützte Protokolle: gRPC (`:4317`), HTTP (`:4318`). Alle gängigen OTel-SDKs (Java, Go, Python, Node.js, .NET) funktionieren ohne weitere Konfiguration.
+`MY_NAMESPACE` muss vor `OTEL_RESOURCE_ATTRIBUTES` stehen, Kubernetes löst `$(...)` nur für vorher definierte Variablen auf.
+
+Unterstützte Protokolle: gRPC (`:4317`), HTTP (`:4318`, dann `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` und Port 4318). Alle gängigen OTel-SDKs (Java, Go, Python, Node.js, .NET) funktionieren ohne weitere Konfiguration.
 
 ### Schritt 4: Logs abfragen (kein Aufwand)
 
@@ -413,12 +435,8 @@ spec:
           ports:
             - containerPort: 8080
           env:
-            - name: NODE_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.hostIP
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://$(NODE_IP):4317"
+              value: "http://alloy-otlp.monitoring.svc:4317"
             - name: OTEL_SERVICE_NAME
               value: "my-app"
 ```
@@ -429,7 +447,7 @@ spec:
 |---|---|---|
 | Logs in Loki | nichts | App nach stdout schreiben (Default) |
 | Metriken in Prometheus | 2 Annotations | `prometheus.io/scrape: "true"` + Port |
-| Traces in Tempo | 2 Env-Variablen | `NODE_IP` + `OTEL_EXPORTER_OTLP_ENDPOINT` |
+| Traces in Tempo | 2 Env-Variablen | `OTEL_EXPORTER_OTLP_ENDPOINT` + `OTEL_SERVICE_NAME` |
 | Alles filterbar | 1 Label | `app: my-app` am Pod setzen |
 
 ---
@@ -446,20 +464,55 @@ Wenn Istio im Cluster installiert ist, liefert es drei zusätzliche Datenquellen
 
 ### Vorgehen
 
-**1. Istio MeshConfig patchen** — registriert Alloy als Tracing-Provider:
+**1. Alloy in der Istio-MeshConfig als Tracing-Provider eintragen**
 
-```bash
-kubectl patch configmap istio -n istio-system --type merge -p '
-{
-  "data": {
-    "mesh": "extensionProviders:\n- name: alloy-otlp\n  opentelemetry:\n    service: alloy-otlp.monitoring.svc.cluster.local\n    port: 4317\n"
-  }
-}'
+Die ConfigMap `istio` in `istio-system` gehört der Istio-Installation. Weder die Manifeste noch der Helm-Chart legen sie an, weil sie sonst die gesamte Mesh-Konfiguration ersetzen würden. Der Provider kommt deshalb in die Istio-Installation selbst.
+
+Mit `istioctl` als Overlay zur bestehenden `IstioOperator`-Datei:
+
+```yaml
+# istio-alloy.yaml
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+spec:
+  meshConfig:
+    extensionProviders:
+      - name: alloy-otlp
+        opentelemetry:
+          service: alloy-otlp.monitoring.svc.cluster.local
+          port: 4317
 ```
 
-> Achtung: Dieser Patch überschreibt bestehende `extensionProviders`. Bei vorhandener Mesh-Config erst lesen (`kubectl get cm istio -n istio-system -o yaml`) und manuell zusammenführen.
+```bash
+istioctl install -f <bestehende-istio-config>.yaml -f istio-alloy.yaml
+# oder direkt per --set:
+istioctl install -f <bestehende-istio-config>.yaml \
+  --set 'meshConfig.extensionProviders[0].name=alloy-otlp' \
+  --set 'meshConfig.extensionProviders[0].opentelemetry.service=alloy-otlp.monitoring.svc.cluster.local' \
+  --set 'meshConfig.extensionProviders[0].opentelemetry.port=4317'
+```
+
+Ist Istio per Helm installiert, gehört derselbe Block in die Values des `istiod`-Releases:
+
+```yaml
+# istiod-values.yaml
+meshConfig:
+  extensionProviders:
+    - name: alloy-otlp
+      opentelemetry:
+        service: alloy-otlp.monitoring.svc.cluster.local
+        port: 4317
+```
+
+```bash
+helm upgrade istiod istio/istiod -n istio-system --reuse-values -f istiod-values.yaml
+```
+
+> Listen werden in beiden Varianten ersetzt, nicht zusammengeführt. Gibt es schon `extensionProviders`, diese in die Liste übernehmen (`kubectl get cm istio -n istio-system -o yaml` zeigt den aktuellen Stand). Die Installation ohne die bisherige Istio-Config (`-f` bzw. `--reuse-values`) setzt andere Mesh-Einstellungen auf Defaults zurück.
 
 **2. Istio-Ressourcen und ConfigMap anwenden:**
+
+`Service/alloy-otlp` ([kubernetes/service.yaml](kubernetes/service.yaml)) ist bereits aus dem Basis-Deployment vorhanden.
 
 ```bash
 kubectl apply -f kubernetes/istio.yaml
@@ -468,7 +521,6 @@ kubectl rollout restart daemonset/alloy -n monitoring
 ```
 
 Damit werden angelegt:
-- `Service/alloy-otlp` im Namespace `monitoring` — macht Alloy clusterweit als OTLP-Endpunkt erreichbar
 - `Telemetry/tracing` in `istio-system` — aktiviert 100 % Sampling mesh-weit
 - `Telemetry/access-logs` in `istio-system` — schreibt Envoy Access Logs nach stdout (werden von Loki eingesammelt)
 
@@ -488,11 +540,12 @@ randomSamplingPercentage: 10  # 10 % für Produktion empfohlen
 | Pod-Logs aller Container | `loki.source.kubernetes` per Kubernetes-API | In Loki, filterbar nach namespace/pod/container/app |
 | Node- & Container-Metriken | kubelet + cAdvisor per HTTPS scrape | In Prometheus unter `node_*`, `container_*` |
 | App-eigene Metriken | Annotation `prometheus.io/scrape: "true"` | In Prometheus, opt-in pro Pod |
-| Traces | OTLP an lokalen Alloy-Pod (`NODE_IP:4317`) | In Tempo, verknüpfbar mit Logs via TraceID |
+| Traces | OTLP an `alloy-otlp.monitoring.svc:4317` (lokaler Alloy-Pod) | In Tempo, verknüpfbar mit Logs via TraceID |
+| Kubernetes-Events | `loki.source.kubernetes_events` im Deployment `alloy-events` | In Loki unter `job="integrations/kubernetes/eventhandler"` |
 | Istio Envoy-Metriken | Sidecar Port 15090 (automatisch) | Service-Mesh-Metriken in Prometheus |
 | Istio Traces | Telemetry API -> Alloy OTLP | Mesh-weites Tracing ohne App-Änderung |
 | Alle Daten | Grafana als zentrales UI | Dashboards, Alerts, Explore über eine Oberfläche |
 
-**4 YAML-Dateien**, **1 `sed`-Befehl** für den Host, **fertig.**
+**5 YAML-Dateien**, **1 `sed`-Befehl** für den Host, **fertig.**
 
 Der Stack ist bewusst schlank gehalten: kein In-Cluster-Prometheus, keine separate Log-Pipeline, kein eigener Trace-Collector. Alloy als DaemonSet ist der einzige Kubernetes-seitige Baustein — der Rest läuft im bestehenden Docker-Stack.

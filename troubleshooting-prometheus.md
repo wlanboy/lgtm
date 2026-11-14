@@ -178,10 +178,11 @@ Bezug: [kubernetes.md](kubernetes.md). Dieser Stack betreibt **kein** In-Cluster
    ```
 
 2. **RBAC für kubelet/cAdvisor-Scrape korrekt?**
-   Die ClusterRole erlaubt `get` auf die `nonResourceURLs` `/metrics` und `/metrics/cadvisor` sowie `get`/`list`/`watch` auf `nodes`, `nodes/metrics`, `nodes/proxy`:
+   Der Kubelet prüft `/metrics` und `/metrics/cadvisor` gegen die Subresource `nodes/metrics` (Verb `get`). `nodes/proxy` ist absichtlich nicht vergeben:
    ```bash
-   kubectl auth can-i get /metrics/cadvisor --as=system:serviceaccount:monitoring:alloy
+   kubectl auth can-i get nodes --subresource=metrics --as=system:serviceaccount:monitoring:alloy
    ```
+   Liefert der Scrape `403 Forbidden`, fehlt diese Regel in der ClusterRole.
 
 3. **Alloy-Pod-Logs auf Scrape- oder Remote-Write-Fehler prüfen:**
    ```bash

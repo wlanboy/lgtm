@@ -22,16 +22,22 @@ Wie `configmap.yaml`, zusätzlich ein Block `prometheus.scrape "istio_envoy"`, d
 
 ## daemonset.yaml
 
-Native Ressource: `DaemonSet` `alloy` — ein Alloy-Pod pro Node (`tolerations: operator: Exists` für Master-/Taint-Nodes). Mountet die ConfigMap unter `/etc/alloy` sowie `/var/log` des Hosts read-only; `NODE_IP` wird per `status.hostIP` injiziert, damit Apps den lokalen OTLP-Endpunkt adressieren können.
+Native Ressource: `DaemonSet` `alloy` — ein Alloy-Pod pro Node (`tolerations: operator: Exists` für Master-/Taint-Nodes). Mountet die ConfigMap unter `/etc/alloy` und ein `emptyDir` unter `/tmp` für den Storage-Pfad, läuft als UID 473 mit read-only Root-Dateisystem. `NODE_NAME` (`spec.nodeName`) begrenzt die Pod-Discovery auf den eigenen Node, `NODE_IP` (`status.hostIP`) adressiert den Kubelet für Node-Metriken.
+
+## service.yaml
+
+Native Ressource: `Service` `alloy-otlp` (Ports `grpc-otlp` 4317, `http-otlp` 4318) mit `internalTrafficPolicy: Local`. Apps senden an `alloy-otlp.monitoring.svc:4317` und erreichen den Alloy-Pod auf ihrem Node. Wird unabhängig von Istio angewendet.
+
+## events.yaml
+
+Native Ressourcen: `ConfigMap` `alloy-events-config` und `Deployment` `alloy-events` mit einer Replica. Liest Kubernetes-Events per `loki.source.kubernetes_events` und schreibt sie nach Loki. Enthält den Platzhalter `<LGTM-HOST>`.
 
 ## istio.yaml
 
-Optionale Istio-Integration. Enthält eine native Ressource und drei CRD-Instanzen:
+Optionale Istio-Integration mit zwei CRD-Instanzen. Voraussetzung ist der extensionProvider `alloy-otlp` in der Istio-MeshConfig, gesetzt per `istioctl install` oder istiod-Helm-Values (siehe [kubernetes.md](../kubernetes.md#istio-optional)):
 
 | Kind | apiVersion | CRD? | Namespace | Zweck |
 |---|---|---|---|---|
-| `Service` `alloy-otlp` | `v1` | nein | `monitoring` | Macht den Alloy-OTLP-Port (`4317`/`4318`) clusterweit unter einem stabilen DNS-Namen erreichbar |
-| `ConfigMap` `istio` | `v1` | nein | `istio-system` | Patch der Istio-MeshConfig: registriert `alloy-otlp` als OpenTelemetry-Tracing-Provider — **überschreibt bestehende `extensionProviders`** |
 | `Telemetry` `tracing` | `telemetry.istio.io/v1` | **ja** | `istio-system` | Aktiviert mesh-weites Tracing über den Provider `alloy-otlp`, `randomSamplingPercentage: 100` |
 | `Telemetry` `access-logs` | `telemetry.istio.io/v1` | **ja** | `istio-system` | Aktiviert Envoy-Access-Logs (JSON nach stdout) für alle Sidecars — landen automatisch in Loki |
 

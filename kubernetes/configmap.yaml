@@ -10,6 +10,12 @@ data:
 
     discovery.kubernetes "pods" {
       role = "pod"
+
+      // nur Pods auf dem eigenen Node, sonst sammelt jeder DaemonSet-Pod den ganzen Cluster
+      selectors {
+        role  = "pod"
+        field = "spec.nodeName=" + sys.env("NODE_NAME")
+      }
     }
 
     discovery.relabel "pod_logs" {
@@ -48,6 +54,12 @@ data:
 
     discovery.kubernetes "services" {
       role = "pod"
+
+      // nur Pods auf dem eigenen Node, sonst sammelt jeder DaemonSet-Pod den ganzen Cluster
+      selectors {
+        role  = "pod"
+        field = "spec.nodeName=" + sys.env("NODE_NAME")
+      }
     }
 
     discovery.relabel "metrics" {
@@ -88,7 +100,7 @@ data:
 
     prometheus.scrape "kubelet" {
       targets = [{
-        __address__ = env("NODE_IP") + ":10250",
+        __address__ = sys.env("NODE_IP") + ":10250",
       }]
       scheme           = "https"
       tls_config {
@@ -101,7 +113,7 @@ data:
 
     prometheus.scrape "cadvisor" {
       targets = [{
-        __address__ = env("NODE_IP") + ":10250",
+        __address__ = sys.env("NODE_IP") + ":10250",
       }]
       scheme           = "https"
       tls_config {

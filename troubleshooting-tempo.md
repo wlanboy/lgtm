@@ -129,7 +129,7 @@ docker compose exec tempo sh -c "nc -zv memcached 11211"
 
 ## 5. Kubernetes: Traces aus dem Cluster fehlen
 
-Bezug: [kubernetes.md](kubernetes.md). Apps im Cluster senden Traces **nicht** an Tempo direkt, sondern an den lokalen Alloy-Pod auf ihrem Node (`$(NODE_IP):4317`), der sie an den externen Tempo (Docker-Host) weiterleitet.
+Bezug: [kubernetes.md](kubernetes.md). Apps im Cluster senden Traces **nicht** an Tempo direkt, sondern an den Service `alloy-otlp.monitoring.svc:4317`. Wegen `internalTrafficPolicy: Local` landet jeder Aufruf beim Alloy-Pod auf demselben Node, der die Traces an den externen Tempo (Docker-Host) weiterleitet.
 
 **Checkliste:**
 
@@ -145,11 +145,12 @@ Bezug: [kubernetes.md](kubernetes.md). Apps im Cluster senden Traces **nicht** a
    ```
    Größter Stolperstein laut Deployment-Anleitung: Wird `<LGTM-HOST>` vergessen zu ersetzen, landet nichts beim Tempo-Backend.
 
-3. **Setzt die App wirklich `NODE_IP` (`status.hostIP`) statt einer festen Adresse?**
+3. **Sendet die App an den Service `alloy-otlp` und hat der Service Endpunkte?**
    ```bash
-   kubectl exec <app-pod> -- env | grep -E "NODE_IP|OTEL_EXPORTER_OTLP_ENDPOINT"
+   kubectl exec <app-pod> -- env | grep OTEL_EXPORTER_OTLP_ENDPOINT
+   kubectl -n monitoring get endpointslices -l kubernetes.io/service-name=alloy-otlp -o wide
    ```
-   Eine hartkodierte Adresse funktioniert nur zufällig auf einem Node und erklärt "Traces kommen nur von manchen Pods an".
+   Erwartet wird `http://alloy-otlp.monitoring.svc:4317`. Eine feste Pod- oder Node-IP funktioniert nur zufällig und erklärt "Traces kommen nur von manchen Pods an". Ist der Alloy-Pod auf dem Node der App nicht bereit, verwirft der Service die Spans (`internalTrafficPolicy: Local`).
 
 4. **Netzwerkpfad Alloy-Pod → Tempo-Host offen?**
    ```bash
@@ -162,7 +163,7 @@ Bezug: [kubernetes.md](kubernetes.md). Apps im Cluster senden Traces **nicht** a
    kubectl -n monitoring logs -l app=alloy --tail=200 | grep -i "otlp\|refused\|failed"
    ```
 
-6. **Bei Istio-Integration:** Prüfen, ob der MeshConfig-Patch tatsächlich angewendet wurde und nicht durch eine spätere Änderung überschrieben ist:
+6. **Bei Istio-Integration:** Prüfen, ob der extensionProvider `alloy-otlp` in der MeshConfig steht (gesetzt per `istioctl install` oder istiod-Helm-Values, siehe [kubernetes.md](kubernetes.md#istio-optional)):
    ```bash
    kubectl get cm istio -n istio-system -o yaml | grep -A5 extensionProviders
    kubectl get telemetry -n istio-system
@@ -173,9 +174,9 @@ Bezug: [kubernetes.md](kubernetes.md). Apps im Cluster senden Traces **nicht** a
 | Symptom | Wahrscheinliche Ursache | Maßnahme |
 |---|---|---|
 | Gar keine Traces aus dem Cluster | `<LGTM-HOST>` in `configmap.yaml` nicht ersetzt | ConfigMap prüfen, `kubectl apply -f kubernetes/configmap.yaml`, Alloy-Pods rollen (`kubectl rollout restart daemonset/alloy -n monitoring`) |
-| Traces nur von einzelnen Pods/Nodes | App nutzt feste Adresse statt `$(NODE_IP):4317` | Deployment auf `status.hostIP`-Pattern umstellen (siehe [kubernetes.md](kubernetes.md#schritt-3-traces-senden-opt-in)) |
-| Istio-Mesh-Traces fehlen trotz funktionierender App-Traces | MeshConfig-Patch nicht aktiv oder überschrieben | `extensionProviders` in der Istio-ConfigMap erneut setzen, DaemonSet-Rollout abwarten |
-| Alloy-Pod auf einem Node crasht/restart-loop | Portkonflikt auf 4317/4318/12345 mit anderem Prozess des Nodes | `kubectl -n monitoring describe pod <alloy-pod>`, belegte Ports auf dem Node prüfen |
+| Traces nur von einzelnen Pods/Nodes | App nutzt feste Adresse statt `alloy-otlp.monitoring.svc:4317`, oder der Alloy-Pod auf dem Node ist nicht bereit | Endpoint auf den Service umstellen (siehe [kubernetes.md](kubernetes.md#schritt-3-traces-senden-opt-in)), Alloy-Pod auf dem Node prüfen |
+| Istio-Mesh-Traces fehlen trotz funktionierender App-Traces | extensionProvider `alloy-otlp` fehlt in der MeshConfig, z. B. nach einem Istio-Upgrade ohne den Wert | `meshConfig.extensionProviders` im Istio-Install bzw. in den istiod-Values ergänzen und neu ausrollen |
+| Alloy-Pod auf einem Node crasht/restart-loop | Memory-Limit erreicht (`OOMKilled`) oder Config-Fehler | `kubectl -n monitoring describe pod <alloy-pod>`, Limit in `alloy.resources` anpassen, Logs auf Config-Fehler prüfen |
 
 ---
 

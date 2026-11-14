@@ -10,11 +10,22 @@ metadata:
   name: alloy
 rules:
   - apiGroups: [""]
-    resources: [nodes, nodes/metrics, nodes/proxy, services, endpoints, pods]
+    resources: [nodes, services, endpoints, pods]
     verbs: [get, list, watch]
+  # Kubelet-Scrapes /metrics und /metrics/cadvisor auf NODE_IP:10250. nodes/proxy ist bewusst
+  # nicht vergeben, es erlaubt die ganze Kubelet-API bis hin zu exec in Containern.
+  - apiGroups: [""]
+    resources: [nodes/metrics]
+    verbs: [get]
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
+  {{- if (.Values.events | default dict).enabled }}
+  # Kubernetes-Events (core/v1) für das Deployment alloy-events (events.yaml)
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+  {{- end }}
   - nonResourceURLs: [/metrics, /metrics/cadvisor]
     verbs: [get]
 ---
