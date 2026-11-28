@@ -1,6 +1,6 @@
 # Alloy Helm Chart
 
-Helm-Chart-Äquivalent zu den Raw-Manifests unter [kubernetes/](../kubernetes/): deployed Grafana Alloy als DaemonSet in einem Kubernetes-Cluster und macht `<LGTM-HOST>` sowie die optionale Istio-Integration über Werte statt per `sed` konfigurierbar. Der Chart liegt unter [alloy-lgtm/](alloy-lgtm/) mit dem Unterordner [templates/](alloy-lgtm/templates/) für die eigentlichen Kubernetes-Manifest-Templates.
+Helm-Chart-Äquivalent zu den Raw-Manifests unter [kubernetes/](../kubernetes/): deployed Grafana Alloy als DaemonSet in einem Kubernetes-Cluster. Die Adresse des externen LGTM-Stacks kommt aus dem Wert `lgtmHost` statt per `sed` in die Manifests, die optionale Istio-Integration schaltet `istio.enabled` ein. Der Chart liegt unter [alloy-lgtm/](alloy-lgtm/) mit dem Unterordner [templates/](alloy-lgtm/templates/) für die eigentlichen Kubernetes-Manifest-Templates.
 
 ```
 helm/alloy-lgtm/
