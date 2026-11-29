@@ -1,6 +1,6 @@
 # Troubleshooting: Loki (Log-Aggregation)
 
-Incident-Runbook für Grafana Loki `3.7.1` in diesem Stack. Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
+Incident-Runbook für Grafana Loki in diesem Stack, die Image-Version steht in [docker-compose.yaml](docker-compose.yaml). Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
 
 Relevante Endpunkte in diesem Setup:
 
