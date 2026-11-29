@@ -1,6 +1,6 @@
 # LGTM Observability Stack
 
-Lokales Observability-Setup auf Basis des Grafana-Stacks. Kombiniert Metriken, Logs und Traces in einer einzigen Grafana-Oberfläche — vollständig mit Docker Compose betreibbar, ohne Cloud-Abhängigkeiten.
+Lokales Observability-Setup auf Basis des Grafana-Stacks. Kombiniert Metriken, Logs und Traces in einer einzigen Grafana-Oberfläche. Der Stack läuft vollständig mit Docker Compose und braucht keine Cloud-Dienste.
 
 ---
 
@@ -54,7 +54,7 @@ Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml).
 
 `k6-tracing` sendet kontinuierlich synthetische Traces an Tempo und ist nur für Demo- und Testzwecke gedacht. Damit sind sofort Traces in Grafana sichtbar, ohne eine eigene Anwendung instrumentieren zu müssen.
 
-**Eigene Anwendungen senden Traces?** Dann `k6-tracing` aus `docker-compose.yaml` entfernen — sonst erzeugt es unnötigen Lärm in den Trace-Daten.
+**Eigene Anwendungen senden Traces?** Dann `k6-tracing` aus `docker-compose.yaml` entfernen, sonst mischen sich synthetische Traces unter die eigenen.
 
 ### Alloy als zentraler Collector
 
@@ -69,9 +69,9 @@ Konfiguration: [shared/config.alloy](shared/config.alloy)
 ### Tempo Metrics Generator
 
 Tempo generiert automatisch Metriken aus Traces und schreibt sie per Remote Write in Prometheus:
-- **Service Graphs** — Abhängigkeiten und Latenz zwischen Services
-- **Span Metrics** — Rate, Fehlerrate, Dauer pro Operation
-- **Local Blocks** — Metriken-Abfragen direkt über TraceQL
+- **Service Graphs**: Abhängigkeiten und Latenz zwischen Services
+- **Span Metrics**: Rate, Fehlerrate, Dauer pro Operation
+- **Local Blocks**: Metriken-Abfragen direkt über TraceQL
 
 ### Datenpersistenz
 
@@ -162,20 +162,7 @@ local.file_match "my_app" {
 
 ### Dashboards
 
-Beim Start werden folgende Dashboards automatisch provisioniert (keine manuelle Installation nötig):
-
-| Dashboard | Inhalt |
-|---|---|
-| **Node Exporter Full** | CPU, RAM, Disk, Netzwerk des Hosts |
-| **Docker cAdvisor** | Container-Metriken (CPU, RAM, Restarts) |
-| **Loki Dashboard** | Log-Volumen, Fehlerrate, Log-Streams |
-| **Tempo / Traces** | Trace-Latenz, Service-Map, Error-Rate |
-| **Alertmanager** | Alert-Status, Silences, Gruppen |
-| **Kubernetes Cluster** | Pods, Deployments, Nodes (bei K8s-Anbindung) |
-| **Kubernetes Pods** | Pod-Ressourcen per Namespace (bei K8s-Anbindung) |
-| **Istio Mesh** | Service-Mesh Traffic, Fehlerrate (bei Istio) |
-
-Dashboard-JSONs liegen unter [shared/dashboards/](shared/dashboards/).
+Grafana provisioniert beim Start die Dashboards „Node Exporter Full“ (Host-Metriken) und „Alertmanager“. Die JSON-Dateien liegen unter [shared/dashboards/](shared/dashboards/).
 
 ### Traces erkunden
 
@@ -291,18 +278,20 @@ receivers:
 
 Für die Anbindung eines Kubernetes-Clusters an diesen Stack siehe [kubernetes.md](kubernetes.md).
 
-Kurzzusammenfassung: Grafana Alloy wird als DaemonSet im Cluster deployed und sendet Logs, Metriken und Traces an den laufenden Docker-Stack. Vier YAML-Dateien unter [kubernetes/](kubernetes/) sind deployfertig vorbereitet — alternativ als Helm-Chart unter [helm/alloy-lgtm/](helm/alloy-lgtm/).
+Kurzzusammenfassung: Grafana Alloy wird als DaemonSet im Cluster deployed und sendet Logs, Metriken und Traces an den laufenden Docker-Stack. Vier YAML-Dateien unter [kubernetes/](kubernetes/) sind deployfertig vorbereitet, alternativ gibt es ein Helm-Chart unter [helm/alloy-lgtm/](helm/alloy-lgtm/).
 
 ---
 
 ## Konfigurationsdateien
+
+Was in `shared/` liegt und welche Teile des Repos die Dateien nutzen, beschreibt [shared/shared.md](shared/shared.md).
 
 ```
 ├── config/
 │   ├── alertmanager.yaml       # Alertmanager Routen und Receiver
 │   ├── loki-config.yaml        # Loki Storage, Schema, Pattern Ingester
 │   └── tempo.yaml              # Tempo Distributor, Ingester, Metrics Generator
-├── shared/
+├── shared/                     # Erklärung: shared/shared.md
 │   ├── config.alloy            # Alloy Pipeline (Traces, Logs, Docker, Host-Metriken)
 │   ├── dashboards/             # Grafana Dashboard-Provisioning (dashboards.yaml) + Dashboard JSONs
 │   ├── grafana-datasources.yaml# Grafana Datasource-Provisioning
@@ -340,7 +329,7 @@ docker compose down -v && docker compose up -d
 
 ### Tempo-Traces fehlen nach Neustart
 
-Traces liegen im `tempo-data` Volume — dieses überlebt `docker compose down`. Bei `docker compose down -v` gehen sie verloren. Volume-Status prüfen:
+Traces liegen im Volume `tempo-data`, das `docker compose down` übersteht. Bei `docker compose down -v` gehen sie verloren. Volume-Status prüfen:
 
 ```bash
 docker volume ls | grep lgtm
