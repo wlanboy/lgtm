@@ -224,6 +224,8 @@ Voraussetzung: CA-Zertifikat des externen Prometheus als Secret im `monitoring`-
 kubectl create secret generic prometheus-ca-cert -n monitoring --from-file=ca.crt=ca/ca.pem
 ```
 
+`ca/ca.pem` im Repo ist die Root-CA des Homelabs (`CN=Homelab Root CA`). In einer anderen Umgebung ersetzt man die Datei durch das CA-Zertifikat, das das Zertifikat des eigenen Prometheus-Endpunkts ausgestellt hat. Laufzeit und Aussteller zeigt `openssl x509 -in ca/ca.pem -noout -subject -dates`.
+
 **Raw Manifests:**
 
 ```bash
