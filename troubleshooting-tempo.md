@@ -1,6 +1,6 @@
 # Troubleshooting: Tempo (Distributed Tracing)
 
-Incident-Runbook für Grafana Tempo `2.10.4` in diesem Stack. Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
+Incident-Runbook für Grafana Tempo in diesem Stack, die Image-Version steht in [docker-compose.yaml](docker-compose.yaml). Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
 
 Relevante Endpunkte in diesem Setup:
 
@@ -13,7 +13,7 @@ Relevante Endpunkte in diesem Setup:
 | Jaeger Ingest | localhost:14268 |
 | Zipkin Ingest | localhost:9411 |
 | Alloy Pipeline UI | http://localhost:12345 |
-| Memcached (Search-Frontend-Cache) | localhost:11211 |
+| Memcached (Search-Frontend-Cache) | `memcached:11211`, nur im Compose-Netz |
 
 Konfiguration: [config/tempo.yaml](config/tempo.yaml) — Beachte: `block_retention: 24h` und `max_block_duration: 5m` sind bewusst niedrig für den Demo-/Dev-Betrieb gesetzt. In Produktion deutlich höher konfigurieren.
 
@@ -34,13 +34,13 @@ Dieser Stack läuft als **Tempo-Monolith** (`storage.trace.backend: local`, kein
 
 ## 2. Incident-Checkliste: "Keine/fehlende Traces"
 
-Reihenfolge von der Quelle bis zur Anzeige durchgehen (Instrumentierte App → Alloy → Tempo → Grafana):
+Reihenfolge von der Quelle bis zur Anzeige durchgehen (Instrumentierte App → Alloy → Tempo → Grafana). Anwendungen auf dem Host senden an `localhost:4317` direkt an Tempo, weil Compose die OTLP-Ports von Tempo veröffentlicht und nicht die von Alloy. Für sie entfällt Schritt 2.
 
 1. **Erzeugt die Anwendung überhaupt Spans?**
    - Sampling-Konfiguration in der App/SDK prüfen (z. B. `parentbased_traceidratio`) — der Standard-Sampler vieler SDKs samplet nur 1:1000, was in Dev-Umgebungen leicht als "keine Traces" missverstanden wird
    - Bei `k6-tracing`: läuft der Container? `docker compose logs k6-tracing`
 
-2. **Kommen Spans bei Alloy an?**
+2. **Kommen Spans bei Alloy an?** (nur für Container, die an `alloy:4317` bzw. `alloy:4318` senden)
    - Alloy UI (http://localhost:12345) → Komponente für OTLP-Receiver prüfen
    - Alloy-Metriken abfragen (über Prometheus, Datasource "prometheus", oder direkt `curl -s http://localhost:12345/metrics`):
      ```promql
