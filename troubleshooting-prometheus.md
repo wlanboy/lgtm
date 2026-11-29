@@ -1,6 +1,6 @@
 # Troubleshooting: Prometheus (Metriken)
 
-Incident-Runbook für Prometheus `v3.10.0` in diesem Stack. Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
+Incident-Runbook für Prometheus in diesem Stack, die Image-Version steht in [docker-compose.yaml](docker-compose.yaml). Ergänzt die Kurzsektion in [readme.md](readme.md#troubleshooting) um eine tiefergehende Analyse für Produktionsprobleme.
 
 Relevante Endpunkte in diesem Setup:
 
@@ -57,7 +57,7 @@ Die mit Abstand häufigste Prometheus-Produktionsstörung ist **Cardinality-getr
 4. **Sofortmaßnahme, wenn die Quelle nicht schnell gefunden wird:**
    Diagnose-Instanz mit kurzer Retention parallel starten, um ohne Risiko für die Produktionsinstanz zu analysieren:
    ```bash
-   docker run --rm -it prom/prometheus:v3.10.0 --storage.tsdb.retention.time=2h ...
+   docker run --rm -it prom/prometheus:v3.13.2 --storage.tsdb.retention.time=2h ...
    ```
 
 5. **Dauerhaft beheben:**
