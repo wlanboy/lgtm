@@ -19,9 +19,9 @@ Lokales Observability-Setup auf Basis des Grafana-Stacks. Kombiniert Metriken, L
              └───────┘  (Remote Write)         └────────────┘          └──────────────┘
                  │ /var/log, Docker-Logs            │
                  ▼                                  │
-             ┌──────┐                               │
-             │ Loki │                               │
-             └──────┘                               │
+             ┌──────┐  Loki-Push  ┌──────────┐      │
+             │ Loki │ ◀────────── │ Logstash │ ◀────┼──── Filebeat :5044, Logback :5000, Fluentd :24224
+             └──────┘             └──────────┘      │
                  │          Tempo, Loki, Prometheus │
                  └──────────────┬───────────────────┘
                                 ▼
@@ -44,6 +44,7 @@ Die OTLP-Ports 4317 und 4318 auf dem Host gehören zu Tempo. Anwendungen auf dem
 | **Prometheus** | `prom/prometheus` | Metriken-Scraping und -Speicherung |
 | **Alloy** | `grafana/alloy` | Collector: Host- und Docker-Logs an Loki, Host-Metriken an Prometheus, OTLP aus dem Compose-Netz an Tempo |
 | **Alertmanager** | `prom/alertmanager` | Alert-Routing und -Benachrichtigung |
+| **Logstash** | `grafana/logstash-output-loki` | nimmt Logs von Filebeat, Logback und Fluentd/Fluent Bit an und schreibt sie nach Loki |
 | **Memcached** | `memcached` | Cache für Tempo Frontend-Search |
 | **init** | `busybox` | setzt vor dem Start von Tempo den Besitzer des Volumes `tempo-data` auf `10001:10001` und beendet sich dann |
 | **k6-tracing** *(optional)* | `xk6-client-tracing` | Synthetischer Trace-Generator |
@@ -65,6 +66,27 @@ Alloy übernimmt mehrere Aufgaben und ersetzt Promtail:
 - **Host Metriken**: Erfasst Node-Metriken (entspricht node_exporter) und sendet an Prometheus
 
 Konfiguration: [shared/config.alloy](shared/config.alloy)
+
+### Logstash für Filebeat, Logback und Fluentd
+
+Alloy sammelt Logs selbst ein. Für Quellen, die ihre Logs aktiv verschicken, steht zusätzlich Logstash bereit. Das Image `grafana/logstash-output-loki` ist das offizielle Logstash mit vorinstalliertem Loki-Output-Plugin, seine Tag-Version folgt den Loki-Releases.
+
+| Port | Quelle | Protokoll |
+|---|---|---|
+| 5044 | Filebeat | Beats |
+| 5000 | Logback mit `logstash-logback-encoder` | ein JSON-Objekt pro Zeile über TCP |
+| 24224 | Fluentd, Fluent Bit | Forward (MessagePack) |
+| 9600 | | Monitoring-API von Logstash |
+
+Alle Logs landen in Loki mit `job="logstash"`. Weitere Labels und die Structured Metadata beschreibt [config/config.md](config/config.md#logstashconf). Welche Pipelines und Eingänge tatsächlich Daten bekommen, zeigt das Skript [scripts/logstash_pipelines.py](scripts/logstash_pipelines.py):
+
+```bash
+uv run scripts/logstash_pipelines.py                    # Übersicht als Tabelle
+uv run scripts/logstash_pipelines.py --json             # dasselbe als JSON
+uv run scripts/logstash_pipelines.py --fail-on-unused   # Exit-Code 2, wenn ein Eingang nichts bekommt
+```
+
+Das Skript fragt `http://localhost:9600` ab (`--url` für einen anderen Host). Eine Pipeline oder ein Eingang gilt als *aktiv*, wenn in der letzten Minute Events durchliefen (`--window` ändert das Zeitfenster), als *benutzt*, wenn seit dem Start von Logstash Events ankamen, sonst als *unbenutzt*.
 
 ### Tempo Metrics Generator
 
@@ -104,13 +126,14 @@ Die Speicher löschen alte Daten selbst: Tempo nach 24 Stunden, Loki nach 7 Tage
 | **Loki API** | http://localhost:3100 | Loki HTTP API |
 | **Loki Ready** | http://localhost:3100/ready | Readiness Check |
 | **Loki Metrics** | http://localhost:3100/metrics | Loki interne Metriken |
+| **Logstash API** | http://localhost:9600/_node/stats/pipelines | Pipeline-Statistik von Logstash |
 
 ---
 
 ## Voraussetzungen
 
 - Linux-Host mit Docker Engine und dem Compose-Plugin (`docker compose`, nicht `docker-compose`).
-- Freie Ports auf dem Host: 3000, 3100, 3200, 4317, 4318, 9090, 9093, 9095, 9411, 12345, 14268.
+- Freie Ports auf dem Host: 3000, 3100, 3200, 4317, 4318, 5000, 5044, 9090, 9093, 9095, 9411, 9600, 12345, 14268, 24224.
 - Alloy bindet `/proc`, `/sys`, `/`, `/var/log` und `/var/run/docker.sock` des Hosts read-only ein. Unter Docker Desktop (macOS, Windows) gehören diese Pfade zur Linux-VM von Docker Desktop. Host-Metriken und Logs beschreiben dann diese VM und nicht den Rechner.
 - Für die Kubernetes-Anbindung müssen die Cluster-Nodes die Ports 3100, 4317 und 9090 des Hosts erreichen (siehe [kubernetes.md](kubernetes.md)).
 
@@ -121,7 +144,7 @@ Die Speicher löschen alte Daten selbst: Tempo nach 24 Stunden, Loki nach 7 Tage
 Der Stack ist für ein lokales Netz oder einen Entwicklungsrechner gebaut und hat keine Zugangskontrolle:
 
 - Grafana läuft mit anonymem Zugang in der Rolle `Admin` und ohne Login-Formular (`GF_AUTH_ANONYMOUS_ENABLED`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin`, `GF_AUTH_DISABLE_LOGIN_FORM`). Wer Port 3000 erreicht, kann Datenquellen abfragen und Einstellungen ändern.
-- Prometheus, Loki (`auth_enabled: false`), Tempo, Alertmanager und Alloy prüfen keine Anmeldung. Jeder mit Netzzugang kann Daten lesen und, über Remote Write, Loki-Push und OTLP, auch Daten schreiben.
+- Prometheus, Loki (`auth_enabled: false`), Tempo, Alertmanager, Alloy und Logstash prüfen keine Anmeldung. Jeder mit Netzzugang kann Daten lesen und, über Remote Write, Loki-Push, OTLP und die Logstash-Eingänge, auch Daten schreiben. Die Eingänge von Logstash nehmen Daten unverschlüsselt an.
 - Docker veröffentlicht die Ports auf allen Netzwerkschnittstellen des Hosts. Docker trägt dafür eigene iptables-Regeln ein, die Regeln von `ufw` oder `firewalld` greifen für diese Ports nicht.
 - Alloy hat Zugriff auf den Docker-Socket. Das `:ro` im Mount verhindert keine API-Aufrufe, Zugriff auf den Socket entspricht Root-Rechten auf dem Host. Alloy läuft im Container außerdem als `root`.
 
@@ -233,6 +256,65 @@ local.file_match "my_app" {
   }]
 }
 ```
+
+#### Logs über Logstash senden
+
+In den Beispielen steht `docker-host` für den Rechner, auf dem der Stack läuft.
+
+**Filebeat** (`filebeat.yml`):
+
+```yaml
+filebeat.inputs:
+  - type: filestream
+    id: myapp
+    paths: ["/var/log/myapp/*.log"]
+    fields:
+      service_name: myapp    # wird in Loki zum Label service_name
+output.logstash:
+  hosts: ["docker-host:5044"]
+```
+
+`filestream` erkennt Dateien ab Filebeat 9 an einem Fingerprint der ersten 1024 Byte. Kleinere Dateien liest Filebeat erst, wenn sie so groß geworden sind.
+
+**Logback** mit [logstash-logback-encoder](https://github.com/logfellow/logstash-logback-encoder) (`logback.xml`):
+
+```xml
+<appender name="LOGSTASH" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
+  <destination>docker-host:5000</destination>
+  <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+    <customFields>{"service_name":"myapp"}</customFields>
+  </encoder>
+</appender>
+```
+
+Der Encoder schickt `level`, `logger_name`, `thread_name` und den Hostnamen mit. Setzt die Anwendung `trace_id` und `span_id` in den MDC (das macht zum Beispiel der OpenTelemetry-Java-Agent), kommen diese ebenfalls in Loki an.
+
+**Fluent Bit** (`fluent-bit.yaml`):
+
+```yaml
+pipeline:
+  outputs:
+    - name: forward
+      match: "*"
+      host: docker-host
+      port: 24224
+      time_as_integer: true
+```
+
+**Fluentd**:
+
+```
+<match **>
+  @type forward
+  time_as_integer true
+  <server>
+    host docker-host
+    port 24224
+  </server>
+</match>
+```
+
+`time_as_integer` ist Pflicht. Ohne die Option schicken Fluentd und Fluent Bit Zeitstempel als MessagePack-Erweiterung `EventTime`, die der Fluent-Codec von Logstash nicht kennt. Logstash schließt die Verbindung dann mit `UnknownExtTypeError`. Die Logzeile erwartet Logstash im Feld `log` oder `message`, ein Feld `service_name` im Record wird zum Label.
 
 ---
 
@@ -391,6 +473,7 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 ├── config/                     # Erklärung: config/config.md
 │   ├── alertmanager.yaml       # Alertmanager Routen und Receiver
 │   ├── loki-config.yaml        # Loki Storage, Schema, Pattern Ingester
+│   ├── logstash.conf           # Logstash-Pipeline: Filebeat, Logback, Fluentd → Loki
 │   └── tempo.yaml              # Tempo Distributor, Ingester, Metrics Generator
 ├── shared/                     # Erklärung: shared/shared.md
 │   ├── config.alloy            # Alloy Pipeline (Traces, Logs, Docker, Host-Metriken)
@@ -413,6 +496,8 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 ├── java-agent/
 │   ├── jmx_config.yml          # JMX-Exporter-Regeln für Hadoop
 │   └── java-agent.md           # Einbindung und exportierte Metriken
+├── scripts/
+│   └── logstash_pipelines.py   # zeigt geladene und genutzte Logstash-Pipelines
 ├── ca/
 │   └── ca.pem                  # Homelab-Root-CA für Prometheus per TLS
 ├── kubernetes.md               # Anbindung eines Kubernetes-Clusters
