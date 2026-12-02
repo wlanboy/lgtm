@@ -2,5 +2,5 @@ apiVersion: v2
 name: alloy-lgtm
 description: Grafana Alloy DaemonSet that ships Kubernetes logs, metrics and traces (incl. optional Istio) to an external LGTM stack
 type: application
-version: 0.2.0
-appVersion: "1.18.1"
+version: 0.2.1
+appVersion: "1.22.0"

@@ -41,7 +41,7 @@ Prometheus scrapt alle 15 Sekunden und wertet Regeln alle 15 Sekunden aus. Alert
 | `alloy` | `alloy:12345` | interne Metriken von Alloy |
 | `alertmanager` | `alertmanager:9093` | interne Metriken des Alertmanagers |
 
-Die Startparameter stehen nicht in dieser Datei, sondern in `docker-compose.yaml`. `--web.enable-remote-write-receiver` nimmt Remote Write von Tempo (Metrics Generator), von Alloy (Host-Metriken) und von den Alloy-Pods im Cluster an. `--enable-feature=exemplar-storage` und `--enable-feature=native-histograms` schalten Exemplars und native Histogramme ein.
+Die Startparameter stehen nicht in dieser Datei, sondern in `docker-compose.yaml`. `--web.enable-remote-write-receiver` nimmt Remote Write von Tempo (Metrics Generator), von Alloy (Host-Metriken) und von den Alloy-Pods im Cluster an. `--enable-feature=exemplar-storage` schaltet die Speicherung von Exemplars ein. Native Histogramme, die per Remote Write ankommen, speichert Prometheus 3.16 ohne eigenes Flag.
 
 ## config.alloy
 

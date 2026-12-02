@@ -29,8 +29,8 @@ Chart-Metadaten nach Helm-Konvention:
 | `apiVersion` | `v2` | Helm-3-Chart-Format |
 | `name` | `alloy-lgtm` | Chart-Name |
 | `type` | `application` | Deploybarer Chart (kein Library-Chart) |
-| `version` | `0.2.0` | Chart-Version (SemVer, für `helm package`/Repo) |
-| `appVersion` | `1.18.1` | Alloy-Version, bestimmt das Image `grafana/alloy:v<appVersion>` |
+| `version` | `0.2.1` | Chart-Version (SemVer, für `helm package`/Repo) |
+| `appVersion` | `1.22.0` | Alloy-Version, bestimmt das Image `grafana/alloy:v<appVersion>` |
 
 ### values.yaml
 

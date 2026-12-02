@@ -161,7 +161,7 @@ Alternativ zu den einzelnen YAML-Dateien unter [kubernetes/](kubernetes/) steht 
 |---|---|---|
 | `namespace` | `monitoring` | Ziel-Namespace |
 | `lgtmHost` | `192.168.1.100` | Host des externen LGTM-Stacks |
-| `alloy.image` | `""` | Optionaler Image-Override, leer = `grafana/alloy:v<appVersion>` (aktuell `v1.18.1`) |
+| `alloy.image` | `""` | Optionaler Image-Override, leer = `grafana/alloy:v<appVersion>` (aktuell `v1.22.0`) |
 | `alloy.resources` | Requests `100m`/`128Mi`, Limit `512Mi` | Ressourcen des Alloy-Containers |
 | `istio.enabled` | `true` | Namespace-Label `istio-injection: enabled`, Envoy-Metriken in der Alloy-Config, `Telemetry`-Ressourcen. `Service/alloy-otlp` wird unabhängig davon immer angelegt |
 | `istio.samplingPercentage` | `10` | Trace-Sampling-Rate |

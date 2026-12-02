@@ -13,7 +13,7 @@ Relevante Endpunkte in diesem Setup:
 | Aktive Alerts | http://localhost:9090/alerts |
 | Remote-Write-Empfang (von Tempo Metrics-Generator) | http://localhost:9090/api/v1/write |
 
-Besonderheiten dieses Stacks: gestartet mit `--web.enable-remote-write-receiver` (Tempo schreibt Service-Graph-/Span-Metriken direkt hinein) und `--enable-feature=exemplar-storage,native-histograms`. Konfiguration: [shared/prometheus.yaml](shared/prometheus.yaml).
+Besonderheiten dieses Stacks: gestartet mit `--web.enable-remote-write-receiver` (Tempo schreibt Service-Graph-/Span-Metriken direkt hinein) und `--enable-feature=exemplar-storage`. Native Histogramme von Tempo kommen per Remote Write an und brauchen in Prometheus 3.16 kein Flag. Konfiguration: [shared/prometheus.yaml](shared/prometheus.yaml).
 
 ---
 
@@ -57,7 +57,7 @@ Die mit Abstand häufigste Prometheus-Produktionsstörung ist **Cardinality-getr
 4. **Sofortmaßnahme, wenn die Quelle nicht schnell gefunden wird:**
    Diagnose-Instanz mit kurzer Retention parallel starten, um ohne Risiko für die Produktionsinstanz zu analysieren:
    ```bash
-   docker run --rm -it prom/prometheus:v3.13.2 --storage.tsdb.retention.time=2h ...
+   docker run --rm -it prom/prometheus:v3.16.0 --storage.tsdb.retention.time=2h ...
    ```
 
 5. **Dauerhaft beheben:**
@@ -264,7 +264,7 @@ Hohe Cardinality entsteht fast immer durch **unbegrenzte Labels** — Werte, der
 
 **Aggregation statt Rohdaten:**
 - Recording Rules verdichten hochauflösende/hochkardinale Rohserien zu vorberechneten Aggregaten (siehe auch Abschnitt 4 zu Query-Performance)
-- Native Histograms (`--enable-feature=native-histograms`, in diesem Stack bereits aktiv, siehe Kopf dieses Dokuments) fassen die Bucket-Verteilung in einer einzigen Serie mit dynamischen Buckets zusammen, statt pro `le`-Bucket eine eigene Serie zu erzeugen — reduziert Histogram-Cardinality drastisch
+- Native Histograms (in diesem Stack von Tempo per Remote Write geliefert, siehe Kopf dieses Dokuments) fassen die Bucket-Verteilung in einer einzigen Serie mit dynamischen Buckets zusammen, statt pro `le`-Bucket eine eigene Serie zu erzeugen — reduziert Histogram-Cardinality drastisch
 
 **Kubernetes-spezifisch:**
 - Nicht benötigte Workloads gar nicht erst scrapen: `prometheus.io/scrape: "false"` bzw. entsprechendes Discovery-Relabeling, statt Serien erst zu erzeugen und danach wegzufiltern

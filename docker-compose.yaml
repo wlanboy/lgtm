@@ -19,7 +19,7 @@ services:
       - MEMCACHED_THREADS=4       # Number of threads to use
 
   tempo:
-    image: grafana/tempo:2.10.8
+    image: grafana/tempo:2.10.10
     command: [ "-config.file=/etc/tempo.yaml" ]
     volumes:
       - ./config/tempo.yaml:/etc/tempo.yaml
@@ -38,7 +38,7 @@ services:
         condition: service_started
 
   k6-tracing:
-    image: ghcr.io/grafana/xk6-client-tracing:v0.0.10
+    image: ghcr.io/grafana/xk6-client-tracing:v0.0.11
     environment:
       - ENDPOINT=tempo:4317
     restart: always
@@ -46,12 +46,11 @@ services:
       - tempo
 
   prometheus:
-    image: prom/prometheus:v3.13.2
+    image: prom/prometheus:v3.16.0
     command:
       - --config.file=/etc/prometheus.yaml
       - --web.enable-remote-write-receiver
       - --enable-feature=exemplar-storage
-      - --enable-feature=native-histograms
     volumes:
       - ./shared/prometheus.yaml:/etc/prometheus.yaml
       - prometheus-data:/prometheus
@@ -59,7 +58,7 @@ services:
       - "9090:9090"
 
   grafana:
-    image: grafana/grafana:13.0.6
+    image: grafana/grafana:13.3.2
     volumes:
       - ./shared/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml
       - ./shared/dashboards:/etc/grafana/provisioning/dashboards
@@ -73,7 +72,7 @@ services:
       - "3000:3000"
 
   alertmanager:
-    image: prom/alertmanager:v0.33.1
+    image: prom/alertmanager:v0.35.1
     container_name: alertmanager
     volumes:
       - ./config/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml
@@ -84,7 +83,7 @@ services:
       - "9093:9093"
 
   loki:
-    image: grafana/loki:3.7.6
+    image: grafana/loki:3.7.11
     container_name: loki
     volumes:
       - ./config:/mnt/config
@@ -94,7 +93,7 @@ services:
     command: -config.file=/mnt/config/loki-config.yaml
 
   alloy:
-    image: grafana/alloy:v1.18.1
+    image: grafana/alloy:v1.22.0
     container_name: alloy
     volumes:
       - ./shared/config.alloy:/etc/alloy/config.alloy

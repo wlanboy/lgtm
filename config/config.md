@@ -92,7 +92,7 @@ Unter `overrides.defaults.metrics_generator` sind drei Prozessoren eingeschaltet
 | `span-metrics` | Metriken `traces_spanmetrics_*` mit Rate, Fehlern und Dauer pro Span |
 | `local-blocks` | lokale Blöcke unter `/var/tempo/generator/traces` für TraceQL-Metrik-Abfragen |
 
-`generate_native_histograms: both` schreibt Histogramme sowohl klassisch als auch als native Histogramme. Prometheus nimmt native Histogramme an, weil es mit `--enable-feature=native-histograms` startet. `local_blocks.filter_server_spans: false` nimmt alle Spans in die lokalen Blöcke auf, nicht nur Server-Spans.
+`generate_native_histograms: both` schreibt Histogramme sowohl klassisch als auch als native Histogramme. Prometheus 3.16 speichert native Histogramme aus Remote Write ohne eigenes Flag. Das frühere `--enable-feature=native-histograms` ist in dieser Version wirkungslos und erzeugt nur eine Warnung beim Start. `local_blocks.filter_server_spans: false` nimmt alle Spans in die lokalen Blöcke auf, nicht nur Server-Spans.
 
 ## alertmanager.yaml
 
