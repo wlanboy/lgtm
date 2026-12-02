@@ -114,6 +114,23 @@ services:
       - tempo
       - loki
 
+  # Grafana-Image = offizielles Logstash (9.5.x) mit vorinstalliertem Loki-Output-Plugin.
+  # Die Tag-Version folgt den Loki-Releases.
+  logstash:
+    image: grafana/logstash-output-loki:3.7.11
+    container_name: logstash
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx256m
+    volumes:
+      - ./config/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    ports:
+      - "5044:5044"    # Filebeat (Beats-Protokoll)
+      - "5000:5000"    # Logback (JSON-Zeilen über TCP)
+      - "24224:24224"  # Fluentd / Fluent Bit (Forward-Protokoll)
+      - "9600:9600"    # Monitoring-API
+    depends_on:
+      - loki
+
 volumes:
   loki-data:
   tempo-data:
