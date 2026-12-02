@@ -86,7 +86,17 @@ uv run scripts/logstash_pipelines.py --json             # dasselbe als JSON
 uv run scripts/logstash_pipelines.py --fail-on-unused   # Exit-Code 2, wenn ein Eingang nichts bekommt
 ```
 
-Das Skript fragt `http://localhost:9600` ab (`--url` für einen anderen Host). Eine Pipeline oder ein Eingang gilt als *aktiv*, wenn in der letzten Minute Events durchliefen (`--window` ändert das Zeitfenster), als *benutzt*, wenn seit dem Start von Logstash Events ankamen, sonst als *unbenutzt*.
+Das Skript fragt `http://localhost:9600` ab, `--url` setzt einen anderen Host. Eine Pipeline oder ein Eingang gilt als *aktiv*, wenn in der letzten Minute Events durchliefen (`--window` ändert das Zeitfenster), als *benutzt*, wenn seit dem Start von Logstash Events ankamen, sonst als *unbenutzt*.
+
+Testdaten für alle drei Eingänge erzeugt [scripts/testdata.py](scripts/testdata.py). Es spricht dieselben Protokolle wie die echten Sender, also Lumberjack v2 wie Filebeat, JSON-Zeilen wie Logback und das Forward-Protokoll wie Fluentd. Die Events stammen von drei erfundenen Services mit zufälligem Level, Logger und Trace-ID.
+
+```bash
+uv run scripts/testdata.py                           # je 50 Events an alle Eingänge
+uv run scripts/testdata.py --only beats --count 200  # nur Filebeat-Weg
+uv run scripts/testdata.py --duration 120 --rate 5   # 2 Minuten lang 5 Events/s pro Eingang
+```
+
+In Grafana erscheinen die Testdaten unter `{job="logstash"}`, die Services heißen `order-service`, `payment-service` und `inventory-service`.
 
 ### Tempo Metrics Generator
 
@@ -497,7 +507,8 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 │   ├── jmx_config.yml          # JMX-Exporter-Regeln für Hadoop
 │   └── java-agent.md           # Einbindung und exportierte Metriken
 ├── scripts/
-│   └── logstash_pipelines.py   # zeigt geladene und genutzte Logstash-Pipelines
+│   ├── logstash_pipelines.py   # zeigt geladene und genutzte Logstash-Pipelines
+│   └── testdata.py             # schickt Test-Logs an alle Logstash-Eingänge
 ├── ca/
 │   └── ca.pem                  # Homelab-Root-CA für Prometheus per TLS
 ├── kubernetes.md               # Anbindung eines Kubernetes-Clusters
