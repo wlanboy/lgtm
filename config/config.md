@@ -1,6 +1,6 @@
 # Konfiguration in config/
 
-Diese Datei erklärt die Konfiguration von Loki, Tempo und Alertmanager im Verzeichnis `config/`. Die Dateien für Prometheus, Alloy und Grafana liegen in `shared/` und sind in [shared/shared.md](../shared/shared.md) beschrieben.
+Diese Datei erklärt die Konfiguration von Loki, Tempo, Alertmanager und Logstash im Verzeichnis `config/`. Die Dateien für Prometheus, Alloy und Grafana liegen in `shared/` und sind in [shared/shared.md](../shared/shared.md) beschrieben.
 
 ## Inhalt
 
@@ -9,8 +9,9 @@ Diese Datei erklärt die Konfiguration von Loki, Tempo und Alertmanager im Verze
 | `loki-config.yaml` | Loki | ganzes Verzeichnis `config/` als `/mnt/config`, Loki startet mit `-config.file=/mnt/config/loki-config.yaml` |
 | `tempo.yaml` | Tempo | `/etc/tempo.yaml` |
 | `alertmanager.yaml` | Alertmanager | `/etc/alertmanager/alertmanager.yaml` |
+| `logstash.conf` | Logstash | `/usr/share/logstash/pipeline/logstash.conf` (read-only) |
 
-Loki sieht durch den Verzeichnis-Mount auch `tempo.yaml` und `alertmanager.yaml`, liest aber nur seine eigene Datei. Änderungen wirken nach einem Neustart des Containers, zum Beispiel mit `docker compose restart loki`.
+Loki sieht durch den Verzeichnis-Mount auch `tempo.yaml`, `alertmanager.yaml` und `logstash.conf`, liest aber nur seine eigene Datei. Änderungen wirken nach einem Neustart des Containers, zum Beispiel mit `docker compose restart loki`.
 
 ## Aufbewahrung
 
@@ -109,3 +110,38 @@ Die Datei enthält nur eine Minimalkonfiguration:
 Der einzige Receiver `null` hat kein Ziel. Alertmanager nimmt Alerts an und zeigt sie unter http://localhost:9093 an, verschickt aber keine Benachrichtigungen. Ein Beispiel mit E-Mail- und Webhook-Receivern steht in der [README](../readme.md#alertmanager-konfigurieren).
 
 Prometheus hat außerdem keine Alert-Regeln (`rule_files` fehlt in `shared/prometheus.yaml`). Ohne eigene Regeln kommen beim Alertmanager also keine Alerts an.
+
+## logstash.conf
+
+Eine Pipeline (`main`) mit drei Eingängen und einem Ausgang nach Loki. Die Plugins haben feste IDs, damit die Monitoring-API und das Skript `scripts/logstash_pipelines.py` sie lesbar anzeigen statt mit generierten Hashes.
+
+| ID | Plugin | Port | Quelle |
+|---|---|---|---|
+| `in_beats` | `beats` | 5044 | Filebeat |
+| `in_logback` | `tcp`, Codec `json_lines` | 5000 | Logback mit `LogstashTcpSocketAppender` |
+| `in_fluentd` | `tcp`, Codec `fluent` | 24224 | Fluentd und Fluent Bit mit Output `forward` |
+| `out_loki` | `loki` | | schreibt nach `http://loki:3100/loki/api/v1/push` |
+
+Jeder Eingang setzt das Feld `logstash_input` (`beats`, `logback`, `fluentd`). Der Name `input` scheidet aus, weil Filebeat schon ein Feld `[input][type]` mitschickt.
+
+### Labels und Structured Metadata
+
+Das Loki-Plugin übernimmt nur Felder auf oberster Ebene, verschachtelte Felder wie `[host][name]` ignoriert es. Der Filter kopiert deshalb die gewünschten Werte nach oben:
+
+| Feld in Loki | Art | Quelle |
+|---|---|---|
+| `job` | Label | fest `logstash` |
+| `logstash_input` | Label | gesetzt vom Eingang |
+| `service_name` | Label | `service_name`, sonst `[service][name]` (ECS), sonst `[fields][service_name]` (Filebeat) |
+| `host_name` | Label | `[host][name]` (Filebeat), sonst `HOSTNAME` (Logback) |
+| `level` | Structured Metadata | `level` (Logback), sonst `[log][level]` (ECS) |
+| `trace_id`, `span_id` | Structured Metadata | gleichnamige Felder, `trace_id` auch aus `[trace][id]` |
+| `logger_name`, `thread_name` | Structured Metadata | Logback |
+| `log_file` | Structured Metadata | `[log][file][path]` (Filebeat) |
+| `fluent_tag` | Structured Metadata | Tag des Fluent-Records |
+
+Welche Felder Labels werden, legt `include_fields` im Output fest, welche Structured Metadata werden, `metadata_fields`. Alle übrigen Felder verwirft das Plugin. Felder mit vielen verschiedenen Werten wie Request-IDs oder User-IDs gehören in `metadata_fields` und nicht in `include_fields`. Als Label würde jeder neue Wert einen eigenen Stream in Loki anlegen.
+
+Die Logzeile kommt aus `message`. Fluentd und Fluent Bit liefern sie oft im Feld `log`, das der Filter dann nach `message` verschiebt. Fehlt beides, schreibt Logstash das ganze Event als JSON in die Zeile.
+
+Logstash liest die Pipeline nur beim Start. Eine Änderung wirkt erst nach `docker compose restart logstash`.
