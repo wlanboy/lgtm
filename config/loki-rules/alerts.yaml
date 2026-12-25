@@ -1,0 +1,24 @@
+# Alert-Regeln für den Loki-Ruler (LogQL). Loki schickt ausgelöste Alerts an den Alertmanager.
+groups:
+  - name: logs
+    rules:
+      # detected_level setzt Loki selbst aus dem Level-Feld oder dem Inhalt der Zeile.
+      - alert: HighErrorLogRate
+        expr: |
+          sum by (service_name) (
+            count_over_time({service_name=~".+"} | detected_level=~"error|fatal|critical" [5m])
+          ) > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Viele Fehler-Logs bei {{ $labels.service_name }}"
+          description: "{{ $value }} Fehlerzeilen in 5 Minuten."
+
+      - alert: HostOomKill
+        expr: |
+          sum by (host_name) (count_over_time({job="journal"} |~ "(?i)out of memory: killed process|oom-kill" [5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Der Kernel hat auf {{ $labels.host_name }} einen Prozess wegen Speichermangel beendet"

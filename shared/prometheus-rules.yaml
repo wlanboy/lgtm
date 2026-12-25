@@ -1,0 +1,94 @@
+# Alert-Regeln für Prometheus. Schwellwerte sind Startwerte für einen einzelnen Host
+# und sollten an die eigene Umgebung angepasst werden.
+groups:
+  - name: stack
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scrape-Target nicht erreichbar: {{ $labels.job }} ({{ $labels.instance }})"
+
+      - alert: AlloyRemoteWriteFailing
+        expr: sum by (instance) (rate(prometheus_remote_storage_samples_failed_total{job="alloy"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alloy kann Metriken nicht an Prometheus schreiben"
+          description: "{{ $value | humanize }} Samples/s schlagen fehl."
+
+      - alert: LokiDiscardingSamples
+        expr: sum by (reason) (rate(loki_discarded_samples_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki verwirft Logzeilen (Grund: {{ $labels.reason }})"
+          description: "{{ $value | humanize }} Zeilen/s. Limits und Ursachen: troubleshooting-loki.md"
+
+      - alert: LogstashDown
+        expr: logstash_info_up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Logstash-Exporter erreicht die Monitoring-API von Logstash nicht"
+
+  - name: host
+    rules:
+      - alert: HostDiskSpaceLow
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"} < 0.10
+          and node_filesystem_readonly == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Weniger als 10 % frei auf {{ $labels.mountpoint }}"
+          description: "Frei: {{ $value | humanizePercentage }}"
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Weniger als 10 % Arbeitsspeicher verfügbar"
+          description: "Verfügbar: {{ $value | humanizePercentage }}"
+
+      - alert: HostHighCpuLoad
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU-Auslastung über 90 % seit 15 Minuten"
+
+  - name: container
+    rules:
+      - alert: ContainerHighMemory
+        expr: |
+          container_memory_working_set_bytes{name!=""}
+            / (container_spec_memory_limit_bytes{name!=""} > 0) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} nutzt über 90 % seines Speicherlimits"
+
+  - name: traces
+    rules:
+      - alert: SpanErrorRateHigh
+        expr: |
+          sum by (service) (rate(traces_spanmetrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
+            / sum by (service) (rate(traces_spanmetrics_calls_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fehlerrate über 5 % bei {{ $labels.service }}"
+          description: "Fehlerrate: {{ $value | humanizePercentage }}"

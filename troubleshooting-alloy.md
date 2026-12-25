@@ -11,7 +11,7 @@ Relevante Endpunkte in diesem Setup:
 | Health-Check | http://localhost:12345/-/healthy |
 | Konfiguration neu laden | `POST` http://localhost:12345/-/reload |
 | Interne Metriken | http://localhost:12345/metrics (Prometheus-Job `alloy`) |
-| OTLP-Empfänger | `alloy:4317` (gRPC), `alloy:4318` (HTTP), nur im Compose-Netz |
+| OTLP-Empfänger | `localhost:4317` (gRPC), `localhost:4318` (HTTP), im Compose-Netz `alloy:4317` und `alloy:4318` |
 
 Konfiguration: [shared/config.alloy](shared/config.alloy), beschrieben in [shared/shared.md](shared/shared.md#configalloy).
 
@@ -60,7 +60,7 @@ Nach einer Korrektur reicht `docker compose restart alloy`. Bei laufendem Contai
 ## 4. Host-Logs aus /var/log fehlen
 
 - `local.file_match` sucht nur nach `/var/log/*log`, also nach Dateien direkt in `/var/log`. Dateien in Unterverzeichnissen wie `/var/log/nginx/access.log` erfasst das Muster nicht. Dafür ein eigenes `local.file_match` anlegen (Beispiel in der [README](readme.md#logs)).
-- Viele Distributionen schreiben Systemlogs nur ins systemd-Journal und legen kaum noch Dateien in `/var/log` ab. Das Journal liest diese Pipeline nicht. Dafür bräuchte es die Komponente `loki.source.journal` und einen Mount von `/var/log/journal` bzw. `/run/log/journal`.
+- Viele Distributionen schreiben Systemlogs nur ins systemd-Journal und legen kaum noch Dateien in `/var/log` ab. Diese Logs stehen unter `{job="journal"}`. Bleibt die Abfrage leer, hat der Host vermutlich kein persistentes Journal: `loki.source.journal` liest `/var/log/journal`, ein flüchtiges Journal unter `/run/log/journal` sieht es nicht. Abhilfe schafft `Storage=persistent` in `/etc/systemd/journald.conf` und journald neu starten. Alternativ `path` in `shared/config.alloy` auf `/run/log/journal` setzen und den Pfad in `docker-compose.yaml` einbinden.
 - Welche Dateien Alloy sieht, zeigt die UI. Dort die Komponente `local.file_match.system_logs` öffnen und die exportierten `targets` ansehen.
 
 ### Doppelte oder alte Log-Zeilen nach Neuerstellen des Containers
@@ -86,11 +86,25 @@ curl -s http://localhost:12345/metrics | grep -i docker
 
 ---
 
-## 6. Traces kommen nicht durch Alloy
+## 6. OTLP-Daten kommen nicht durch Alloy
 
-Die Ports 4317 und 4318 auf dem Host gehören zu Tempo, nicht zu Alloy. Anwendungen auf dem Host senden an `localhost:4317` direkt an Tempo. Durch die Alloy-Pipeline laufen nur Traces von Containern im Compose-Netz, die `alloy:4317` bzw. `alloy:4318` als Ziel nutzen. Fehlen Traces, hilft deshalb zuerst [troubleshooting-tempo.md](troubleshooting-tempo.md).
+Alloy nimmt OTLP auf dem Host an `localhost:4317` und `localhost:4318` an, im Compose-Netz unter `alloy:4317` und `alloy:4318`. Die UI zeigt an `otelcol.receiver.otlp.otlp_receiver`, ob Daten ankommen, und an den Exportern, ob die Weitergabe scheitert:
 
-Kommen Traces über Alloy, zeigt die UI an `otelcol.receiver.otlp.otlp_receiver` und `otelcol.exporter.otlp.tempo`, ob Daten ankommen und ob der Export an `tempo:4317` scheitert.
+| Signal | Exporter | Ziel | typischer Fehler |
+|---|---|---|---|
+| Traces | `otelcol.exporter.otlp.tempo` | `tempo:4317` | Tempo nicht bereit |
+| Metriken | `otelcol.exporter.otlphttp.prometheus` | `http://prometheus:9090/api/v1/otlp` | HTTP 404, wenn Prometheus ohne `--web.enable-otlp-receiver` läuft. Samples, die älter als `out_of_order_time_window` (30 Minuten) sind, lehnt Prometheus ab. |
+| Logs | `otelcol.exporter.otlphttp.loki` | `http://loki:3100/otlp` | HTTP 429 bei überschrittenem Ingestion-Limit |
+
+Fehlen nur Traces, hilft [troubleshooting-tempo.md](troubleshooting-tempo.md) weiter. Einen schnellen Durchstich durch alle drei Wege macht `uv run scripts/tests.py --only dataflow`.
+
+### Container-Metriken fehlen oder sind unvollständig
+
+`prometheus.exporter.cadvisor.docker` in der UI öffnen. Typische Ursachen:
+
+- `Registration of the docker container factory failed ... containerd.sock`: Der containerd-Socket ist nicht eingebunden oder liegt woanders. Ohne ihn liefert cAdvisor nur Werte für die cgroup-Wurzel ohne Containernamen.
+- `failed to collect filesystem stats ... /var/lib/docker`: Der Mount `/var/lib/docker` fehlt, die `container_fs_*`-Werte fehlen dann.
+- Gibt es Netzwerkzähler (`container_network_*`) nur für einen Container, läuft Alloy nicht mit `pid: host`.
 
 ---
 

@@ -5,6 +5,9 @@ server:
   grpc_listen_port: 9096
   log_level: info
   grpc_server_max_concurrent_streams: 1000
+  # Der Pattern Ingester bekommt beim ersten Nachlesen großer Log-Mengen Nachrichten bis über 20 MB.
+  grpc_server_max_recv_msg_size: 33554432
+  grpc_server_max_send_msg_size: 33554432
 
 common:
   instance_addr: 127.0.0.1
@@ -12,7 +15,6 @@ common:
   storage:
     filesystem:
       chunks_directory: /loki/chunks
-      rules_directory: /loki/rules
   replication_factor: 1
   ring:
     kvstore:
@@ -27,6 +29,9 @@ query_range:
 
 limits_config:
   metric_aggregation_enabled: true
+  # Default 4 MB/s reicht nicht, wenn Alloy beim ersten Start Journal und Docker-Logs nachliest.
+  ingestion_rate_mb: 16
+  ingestion_burst_size_mb: 32
   # 7 Tage: Logs werden oft für Rückblicke über mehrere Tage gebraucht und sind
   # deutlich kleiner als Traces (Tempo: 24h, config/tempo.yaml).
   retention_period: 7d
@@ -51,21 +56,23 @@ pattern_ingester:
   metric_aggregation:
     loki_address: localhost:3100
 
+# Regeldateien liegen unter /etc/loki/rules/<Mandant>/, docker-compose.yaml bindet
+# config/loki-rules/ als /etc/loki/rules/fake ein (Mandant "fake" bei auth_enabled: false).
 ruler:
   alertmanager_url: http://alertmanager:9093
+  enable_api: true
+  enable_alertmanager_v2: true
+  storage:
+    type: local
+    local:
+      directory: /etc/loki/rules
+  rule_path: /loki/ruler-scratch
+  wal:
+    dir: /loki/ruler-wal
 
 frontend:
   encoding: protobuf
 
-# By default, Loki will send anonymous, but uniquely-identifiable usage and configuration
-# analytics to Grafana Labs. These statistics are sent to https://stats.grafana.org/
-#
-# Statistics help us better understand how Loki is used, and they show us performance
-# levels for most users. This helps us prioritize features and documentation.
-# For more information on what's sent, look at
-# https://github.com/grafana/loki/blob/main/pkg/analytics/stats.go
-# Refer to the buildReport method to see what goes into a report.
-#
-# If you would like to disable reporting, uncomment the following lines:
-#analytics:
-#  reporting_enabled: false
+# Keine anonymen Nutzungsstatistiken an stats.grafana.org senden.
+analytics:
+  reporting_enabled: false

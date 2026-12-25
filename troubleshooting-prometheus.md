@@ -135,7 +135,9 @@ docker stats prometheus
 docker compose exec prometheus promtool tsdb analyze /prometheus
 
 # Konfiguration validieren, bevor sie live geht
-docker compose exec prometheus promtool check config /etc/prometheus.yaml
+docker compose exec prometheus promtool check config /etc/prometheus/prometheus.yaml
+# oder ohne laufenden Container, inklusive Loki, Alertmanager und Alloy:
+uv run scripts/tests.py --only static
 ```
 
 PromQL für Incident-Analyse:

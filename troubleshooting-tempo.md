@@ -8,8 +8,8 @@ Relevante Endpunkte in diesem Setup:
 |---|---|
 | Tempo HTTP API / Ready | http://localhost:3200 |
 | Tempo gRPC | localhost:9095 |
-| OTLP gRPC Ingest | localhost:4317 |
-| OTLP HTTP Ingest | localhost:4318 |
+| OTLP gRPC Ingest | localhost:4317 (Alloy, leitet an `tempo:4317` weiter) |
+| OTLP HTTP Ingest | localhost:4318 (Alloy, leitet an `tempo:4317` weiter) |
 | Jaeger Ingest | localhost:14268 |
 | Zipkin Ingest | localhost:9411 |
 | Alloy Pipeline UI | http://localhost:12345 |
@@ -34,13 +34,13 @@ Dieser Stack läuft als **Tempo-Monolith** (`storage.trace.backend: local`, kein
 
 ## 2. Incident-Checkliste: "Keine/fehlende Traces"
 
-Reihenfolge von der Quelle bis zur Anzeige durchgehen (Instrumentierte App → Alloy → Tempo → Grafana). Anwendungen auf dem Host senden an `localhost:4317` direkt an Tempo, weil Compose die OTLP-Ports von Tempo veröffentlicht und nicht die von Alloy. Für sie entfällt Schritt 2.
+Reihenfolge von der Quelle bis zur Anzeige durchgehen (Instrumentierte App → Alloy → Tempo → Grafana). OTLP von Anwendungen auf dem Host und aus dem Compose-Netz läuft immer über Alloy. Nur Jaeger (`14268`), Zipkin (`9411`) und `k6-tracing` gehen direkt an Tempo, für sie entfällt Schritt 2.
 
 1. **Erzeugt die Anwendung überhaupt Spans?**
    - Sampling-Konfiguration in der App/SDK prüfen (z. B. `parentbased_traceidratio`) — der Standard-Sampler vieler SDKs samplet nur 1:1000, was in Dev-Umgebungen leicht als "keine Traces" missverstanden wird
    - Bei `k6-tracing`: läuft der Container? `docker compose logs k6-tracing`
 
-2. **Kommen Spans bei Alloy an?** (nur für Container, die an `alloy:4317` bzw. `alloy:4318` senden)
+2. **Kommen Spans bei Alloy an?** (für alles, was an Port 4317/4318 auf dem Host oder an `alloy:4317`/`alloy:4318` sendet)
    - Alloy UI (http://localhost:12345) → Komponente für OTLP-Receiver prüfen
    - Alloy-Metriken abfragen (über Prometheus, Datasource "prometheus", oder direkt `curl -s http://localhost:12345/metrics`):
      ```promql
@@ -69,7 +69,7 @@ Reihenfolge von der Quelle bis zur Anzeige durchgehen (Instrumentierte App → A
 
 4. **Falsches Protokoll/Port?**
    - OTLP gRPC (`4317`) vs. OTLP HTTP (`4318`) nicht verwechseln — häufigste Fehlerquelle bei neu instrumentierten Apps.
-   - Container-interne Anwendungen müssen an `tempo:4317`/`alloy:4317` senden (Service-Name im Docker-Netzwerk), nicht `localhost`.
+   - Container-interne Anwendungen müssen an `alloy:4317` senden (Service-Name im Docker-Netzwerk), nicht `localhost`.
 
 5. **Sind die Traces schon wieder abgelaufen?**
    - `block_retention: 24h` in diesem Stack → alte Traces sind nach 24 Stunden weg. Bei "Trace war vorgestern da, heute nicht mehr" ist das meist die Ursache, kein Bug.

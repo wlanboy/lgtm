@@ -1,4 +1,5 @@
-// --- Traces: OTLP empfangen und an Tempo weiterleiten ---
+// --- OTLP: Traces, Metriken und Logs empfangen und verteilen ---
+// Auf dem Host veröffentlicht als :4317 (gRPC) und :4318 (HTTP).
 
 otelcol.receiver.otlp "otlp_receiver" {
   grpc {
@@ -9,7 +10,17 @@ otelcol.receiver.otlp "otlp_receiver" {
   }
 
   output {
-    traces = [otelcol.exporter.otlp.tempo.input]
+    traces  = [otelcol.processor.batch.otlp.input]
+    metrics = [otelcol.processor.batch.otlp.input]
+    logs    = [otelcol.processor.batch.otlp.input]
+  }
+}
+
+otelcol.processor.batch "otlp" {
+  output {
+    traces  = [otelcol.exporter.otlp.tempo.input]
+    metrics = [otelcol.exporter.otlphttp.prometheus.input]
+    logs    = [otelcol.exporter.otlphttp.loki.input]
   }
 }
 
@@ -22,18 +33,46 @@ otelcol.exporter.otlp "tempo" {
   }
 }
 
+// Prometheus nimmt OTLP unter /api/v1/otlp/v1/metrics an (--web.enable-otlp-receiver).
+otelcol.exporter.otlphttp "prometheus" {
+  client {
+    endpoint = "http://prometheus:9090/api/v1/otlp"
+  }
+}
+
+// Loki nimmt OTLP unter /otlp/v1/logs an, service.name wird zum Label service_name.
+otelcol.exporter.otlphttp "loki" {
+  client {
+    endpoint = "http://loki:3100/otlp"
+  }
+}
+
 // --- Host Metrics: node-exporter-äquivalent via unix-exporter ---
 
-// Liest die Host-Mounts aus docker-compose.yaml, nicht /proc und /sys des Containers.
+// Liest die Host-Mounts aus docker-compose.yaml, nicht /proc des Containers.
+// /sys ist für cAdvisor ohnehin vom Host eingebunden.
 prometheus.exporter.unix "host" {
   procfs_path    = "/host/proc"
-  sysfs_path     = "/host/sys"
+  sysfs_path     = "/sys"
   rootfs_path    = "/host/root"
   udev_data_path = "/host/root/run/udev/data"
 }
 
 prometheus.scrape "host_metrics" {
   targets    = prometheus.exporter.unix.host.targets
+  forward_to = [prometheus.remote_write.prometheus.receiver]
+}
+
+// --- Container Metrics: cAdvisor für alle Docker-Container ---
+
+prometheus.exporter.cadvisor "docker" {
+  docker_host      = "unix:///var/run/docker.sock"
+  docker_only      = true
+  storage_duration = "5m"
+}
+
+prometheus.scrape "cadvisor" {
+  targets    = prometheus.exporter.cadvisor.docker.targets
   forward_to = [prometheus.remote_write.prometheus.receiver]
 }
 
@@ -63,6 +102,34 @@ loki.write "loki" {
   }
 }
 
+// --- Logs: systemd-Journal des Hosts ---
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal__hostname"]
+    target_label  = "host_name"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+// Liest beim ersten Start höchstens die letzten 12 Stunden nach.
+loki.source.journal "journal" {
+  path          = "/var/log/journal"
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = { job = "journal" }
+  forward_to    = [loki.write.loki.receiver]
+}
+
 // --- Logs: Docker-Container-Logs via Docker-Socket an Loki senden ---
 
 discovery.docker "containers" {
@@ -77,11 +144,83 @@ discovery.relabel "docker_logs" {
     regex         = "/(.*)"
     target_label  = "container"
   }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "compose_service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
 }
 
 loki.source.docker "docker_logs" {
   host          = "unix:///var/run/docker.sock"
   targets       = discovery.relabel.docker_logs.output
   relabel_rules = discovery.relabel.docker_logs.rules
-  forward_to    = [loki.write.loki.receiver]
+  forward_to    = [loki.process.docker_logs.receiver]
+}
+
+// Level und Trace-Kontext aus JSON- und logfmt-Zeilen als Structured Metadata übernehmen.
+// Zeilen in anderen Formaten gehen unverändert durch.
+loki.process "docker_logs" {
+  stage.match {
+    selector = "{container=~\".+\"} |~ `^\\s*\\{`"
+
+    stage.json {
+      expressions = {
+        level    = "level || lvl || severity || log.level",
+        trace_id = "trace_id || traceId || traceID || \"trace.id\"",
+        span_id  = "span_id || spanId || spanID",
+      }
+    }
+  }
+
+  stage.match {
+    selector = "{container=~\".+\"} |~ `(^|\\s)(level|lvl)=`"
+
+    // Kurzformen zuerst, die ausgeschriebenen Schlüssel überschreiben sie, wenn beide vorkommen.
+    stage.logfmt {
+      mapping = {
+        level    = "lvl",
+        trace_id = "traceID",
+      }
+    }
+    stage.logfmt {
+      mapping = {
+        level    = "",
+        trace_id = "",
+        span_id  = "",
+      }
+    }
+  }
+
+  stage.structured_metadata {
+    values = {
+      level    = "",
+      trace_id = "",
+      span_id  = "",
+    }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+// --- Profile: pprof-Endpunkte der Stack-Komponenten an Pyroscope ---
+// Pyroscope selbst fehlt in der Liste, es profiliert sich selbst (service_name="pyroscope").
+
+pyroscope.scrape "stack" {
+  targets = [
+    {"__address__" = "localhost:12345", "service_name" = "alloy"},
+    {"__address__" = "loki:3100", "service_name" = "loki"},
+    {"__address__" = "tempo:3200", "service_name" = "tempo"},
+    {"__address__" = "prometheus:9090", "service_name" = "prometheus"},
+  ]
+  forward_to = [pyroscope.write.pyroscope.receiver]
+}
+
+pyroscope.write "pyroscope" {
+  endpoint {
+    url = "http://pyroscope:4040"
+  }
 }

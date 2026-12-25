@@ -11,7 +11,7 @@ Relevante Endpunkte in diesem Setup:
 | Interne Metriken | http://localhost:3100/metrics |
 | Push-API (von Alloy genutzt) | http://loki:3100/loki/api/v1/push |
 
-Konfiguration: `config/loki-config.yaml` (via `./config:/mnt/config` gemountet). Log-Quelle: Alloy liest `/var/log/*log` vom Host (siehe [shared/config.alloy](shared/config.alloy)).
+Konfiguration: `config/loki-config.yaml` (eingebunden als `/etc/loki/config.yaml`), Alert-Regeln in `config/loki-rules/`. Log-Quellen: Alloy liest `/var/log/*log`, das Journal und die Docker-Logs vom Host und reicht OTLP-Logs weiter, Logstash schickt Logs von Filebeat, Logback und Fluentd (siehe [shared/config.alloy](shared/config.alloy)).
 
 ---
 

@@ -12,56 +12,75 @@ services:
       - tempo-data:/var/tempo
 
   memcached:
-    image: memcached:1.6
+    image: memcached:1.6.47
     container_name: memcached
-    environment:
-      - MEMCACHED_MAX_MEMORY=64m  # Set the maximum memory usage
-      - MEMCACHED_THREADS=4       # Number of threads to use
+    restart: unless-stopped
+    # Das offizielle Image liest keine Umgebungsvariablen, die Werte gehen als Argumente an memcached.
+    command: ["memcached", "-m", "64", "-t", "4"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/11211 && printf 'version\\r\\n' >&3 && read -t 2 -r line <&3 && [[ $$line == VERSION* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
+  # Loki, Tempo, Pyroscope und der Logstash-Exporter haben kein Shell-Werkzeug im Image,
+  # deshalb gibt es für sie keinen Healthcheck.
   tempo:
     image: grafana/tempo:2.10.11
+    restart: unless-stopped
     command: [ "-config.file=/etc/tempo.yaml" ]
     volumes:
-      - ./config/tempo.yaml:/etc/tempo.yaml
+      - ./config/tempo.yaml:/etc/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "14268:14268"  # jaeger ingest
-      - "3200:3200"   # tempo
-      - "9095:9095" # tempo grpc
-      - "4317:4317"  # otlp grpc
-      - "4318:4318"  # otlp http
-      - "9411:9411"   # zipkin
+      - "14268:14268"  # jaeger ingest (thrift http)
+      - "3200:3200"    # tempo
+      - "9095:9095"    # tempo grpc
+      - "9411:9411"    # zipkin
+      # OTLP 4317/4318 nimmt auf dem Host Alloy an und leitet Traces an Tempo weiter.
     depends_on:
       init:
         condition: service_completed_successfully
       memcached:
-        condition: service_started
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy   # Ziel für Remote Write des Metrics Generators
 
   k6-tracing:
     image: ghcr.io/grafana/xk6-client-tracing:v0.0.12
     environment:
       - ENDPOINT=tempo:4317
-    restart: always
+    restart: unless-stopped
     depends_on:
       - tempo
 
   prometheus:
     image: prom/prometheus:v3.17.0
+    restart: unless-stopped
     command:
-      - --config.file=/etc/prometheus.yaml
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.retention.time=15d
       - --web.enable-remote-write-receiver
+      - --web.enable-otlp-receiver
       - --enable-feature=exemplar-storage
     volumes:
-      - ./shared/prometheus.yaml:/etc/prometheus.yaml
+      - ./shared/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ./shared/prometheus-rules.yaml:/etc/prometheus/rules.yaml:ro
       - prometheus-data:/prometheus
     ports:
       - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   grafana:
     image: grafana/grafana:13.4.0
+    restart: unless-stopped
     volumes:
-      - ./shared/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml
-      - ./shared/dashboards:/etc/grafana/provisioning/dashboards
+      - ./shared/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./shared/dashboards:/etc/grafana/provisioning/dashboards:ro
       - grafana-data:/var/lib/grafana
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
@@ -70,38 +89,75 @@ services:
       - GF_FEATURE_TOGGLES_ENABLE=traceqlEditor metricsSummary
     ports:
       - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
 
   alertmanager:
     image: prom/alertmanager:v0.35.1
     container_name: alertmanager
+    restart: unless-stopped
     volumes:
-      - ./config/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml
+      - ./config/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml:ro
       - alertmanager-data:/alertmanager
     command:
       - --config.file=/etc/alertmanager/alertmanager.yaml
     ports:
       - "9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   loki:
     image: grafana/loki:3.7.11
     container_name: loki
+    restart: unless-stopped
     volumes:
-      - ./config:/mnt/config
+      - ./config/loki-config.yaml:/etc/loki/config.yaml:ro
+      # Regeln für den Ruler, Unterverzeichnis = Mandant ("fake" bei auth_enabled: false)
+      - ./config/loki-rules:/etc/loki/rules/fake:ro
       - loki-data:/loki
     ports:
       - "3100:3100"
-    command: -config.file=/mnt/config/loki-config.yaml
+    command: -config.file=/etc/loki/config.yaml
+
+  pyroscope:
+    image: grafana/pyroscope:2.1.2
+    container_name: pyroscope
+    restart: unless-stopped
+    volumes:
+      - pyroscope-data:/data
+    ports:
+      - "4040:4040"
 
   alloy:
     image: grafana/alloy:v1.23.0
     container_name: alloy
+    restart: unless-stopped
+    # Host-PID-Namespace: cAdvisor liest die Netzwerkzähler der Container aus /proc/<pid>/net/dev.
+    pid: host
     volumes:
-      - ./shared/config.alloy:/etc/alloy/config.alloy
-      - /var/log:/var/log:ro
+      - ./shared/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/log:/var/log:ro                   # Logdateien und persistentes Journal (/var/log/journal)
+      - /etc/machine-id:/etc/machine-id:ro     # Journal-Leser
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # cAdvisor (Container-Metriken): cgroups, Docker-Daten und containerd
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
       # Host-Dateisysteme für prometheus.exporter.unix (Host- statt Container-Metriken)
       - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
       - /:/host/root:ro,rslave
     command:
       - run
@@ -109,15 +165,29 @@ services:
       - /etc/alloy/config.alloy
     ports:
       - "12345:12345"  # alloy ui
+      - "4317:4317"    # otlp grpc (Traces, Metriken, Logs)
+      - "4318:4318"    # otlp http (Traces, Metriken, Logs)
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     depends_on:
-      - tempo
-      - loki
+      prometheus:
+        condition: service_healthy
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+      pyroscope:
+        condition: service_started
 
   # Grafana-Image = offizielles Logstash (9.5.x) mit vorinstalliertem Loki-Output-Plugin.
   # Die Tag-Version folgt den Loki-Releases.
   logstash:
     image: grafana/logstash-output-loki:3.7.11
     container_name: logstash
+    restart: unless-stopped
     environment:
       - LS_JAVA_OPTS=-Xms256m -Xmx256m
     volumes:
@@ -127,8 +197,26 @@ services:
       - "5000:5000"    # Logback (JSON-Zeilen über TCP)
       - "24224:24224"  # Fluentd / Fluent Bit (Forward-Protokoll)
       - "9600:9600"    # Monitoring-API
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost:9600/"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 60s
     depends_on:
       - loki
+
+  # Übersetzt die Monitoring-API von Logstash in Prometheus-Metriken (Port 9198, nur im Compose-Netz).
+  logstash-exporter:
+    image: kuskoman/logstash-exporter:v2.1.1
+    container_name: logstash-exporter
+    restart: unless-stopped
+    command: ["-config", "/app/config.yml"]
+    volumes:
+      - ./config/logstash-exporter.yml:/app/config.yml:ro
+    depends_on:
+      logstash:
+        condition: service_healthy
 
 volumes:
   loki-data:
@@ -136,3 +224,4 @@ volumes:
   prometheus-data:
   grafana-data:
   alertmanager-data:
+  pyroscope-data:

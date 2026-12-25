@@ -29,17 +29,11 @@ query_frontend:
     throughput_bytes_slo: 1.073741824e+09
 
 distributor:
-  receivers:                           # this configuration will listen on all ports and protocols that tempo is capable of.
-    jaeger:                            # the receives all come from the OpenTelemetry collector.  more configuration information can
-      protocols:                       # be found there: https://github.com/open-telemetry/opentelemetry-collector/tree/main/receiver
-        thrift_http:                   #
-          endpoint: "tempo:14268"      # for a production deployment you should only enable the receivers you need!
-        grpc:
-          endpoint: "tempo:14250"
-        thrift_binary:
-          endpoint: "tempo:6832"
-        thrift_compact:
-          endpoint: "tempo:6831"
+  receivers:
+    jaeger:                            # nur die Protokolle, deren Port docker-compose.yaml veröffentlicht
+      protocols:                       # weitere Empfänger: https://github.com/open-telemetry/opentelemetry-collector/tree/main/receiver
+        thrift_http:
+          endpoint: "tempo:14268"
     zipkin:
       endpoint: "tempo:9411"
     otlp:

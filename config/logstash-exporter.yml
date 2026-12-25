@@ -1,0 +1,12 @@
+# Konfiguration für kuskoman/logstash-exporter (v2). Prometheus scrapt logstash-exporter:9198.
+logstash:
+  instances:
+    - url: "http://logstash:9600"
+      name: "logstash"
+  http_timeout: 2s
+server:
+  host: "0.0.0.0"
+  port: 9198
+logging:
+  level: "info"
+  format: "text"

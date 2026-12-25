@@ -5,9 +5,10 @@
 #   ./update.sh            Nur anzeigen (Dry-Run)
 #   ./update.sh --apply    Neue Tags in die docker-compose.yaml schreiben
 #
-# Es zählen nur reine Versions-Tags (z. B. 3.7.11 oder v1.22.0) mit demselben
-# Präfix und derselben Anzahl Versionsteile wie der aktuelle Tag. Images ohne
-# Tag und Images anderer Registries (außer ghcr.io) werden übersprungen.
+# Es zählen nur Versions-Tags (z. B. 3.7.11, v1.22.0 oder 1.38.0-glibc) mit
+# demselben Präfix, derselben Anzahl Versionsteile und demselben Suffix wie der
+# aktuelle Tag. Images ohne Tag und Images anderer Registries (außer ghcr.io)
+# werden übersprungen.
 
 set -euo pipefail
 
@@ -21,12 +22,19 @@ for tool in curl jq sort; do
   command -v "$tool" >/dev/null || { echo "Fehlt: $tool" >&2; exit 1; }
 done
 
+regex_escape() {
+  sed 's/[][\\.^$*+?(){}|]/\\&/g' <<<"$1"
+}
+
 latest_tag() {
-  local repo="$1" current="$2" prefix rest parts regex json
+  local repo="$1" current="$2" prefix rest version suffix parts regex json
+  # Tag zerlegen: Präfix (z. B. "v"), Versionsnummer und Suffix (z. B. "-glibc").
   prefix="${current%%[0-9]*}"
   rest="${current#"$prefix"}"
-  parts=$(awk -F. '{print NF}' <<<"$rest")
-  regex="^${prefix}[0-9]+(\\.[0-9]+){$((parts - 1))}\$"
+  version="${rest%%[!0-9.]*}"
+  suffix="${rest#"$version"}"
+  parts=$(awk -F. '{print NF}' <<<"$version")
+  regex="^$(regex_escape "$prefix")[0-9]+(\\.[0-9]+){$((parts - 1))}$(regex_escape "$suffix")\$"
 
   if [[ "$repo" == ghcr.io/* ]]; then
     local path="${repo#ghcr.io/}" token
@@ -68,6 +76,7 @@ while read -r image; do
     continue
   fi
 
+  # Präfix und Suffix sind bei beiden Tags gleich, sort -V vergleicht also nur die Versionsnummer.
   newest=$(printf '%s\n%s\n' "$tag" "$new" | sort -V | tail -n 1)
   if [[ "$newest" == "$tag" ]]; then
     printf '%-40s %s (aktuell)\n' "$name" "$tag"

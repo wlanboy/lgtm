@@ -1,36 +1,26 @@
 # LGTM Observability Stack
 
-Lokales Observability-Setup auf Basis des Grafana-Stacks. Kombiniert Metriken, Logs und Traces in einer einzigen Grafana-Oberfläche. Der Stack läuft vollständig mit Docker Compose und braucht keine Cloud-Dienste.
+Lokales Observability-Setup auf Basis des Grafana-Stacks. Kombiniert Metriken, Logs, Traces und Profile in einer einzigen Grafana-Oberfläche und verknüpft sie miteinander. Der Stack läuft vollständig mit Docker Compose und braucht keine Cloud-Dienste.
 
 ---
 
 ## Architektur
 
 ```
- Anwendung auf dem Host / k6-tracing
-                 │ OTLP :4317 / :4318, Jaeger :14268, Zipkin :9411
-                 ▼
-             ┌───────┐  metrics_generator (Remote Write)
-             │ Tempo │──────────────────────────────┐
-             └───────┘                              │
-                 ▲ OTLP (nur im Compose-Netz)       ▼
-             ┌───────┐  Host-Metriken          ┌────────────┐  Alerts  ┌──────────────┐
-             │ Alloy │ ──────────────────────▶ │ Prometheus │ ───────▶ │ Alertmanager │
-             └───────┘  (Remote Write)         └────────────┘          └──────────────┘
-                 │ /var/log, Docker-Logs            │
-                 ▼                                  │
-             ┌──────┐  Loki-Push  ┌──────────┐      │
-             │ Loki │ ◀────────── │ Logstash │ ◀────┼──── Filebeat :5044, Logback :5000, Fluentd :24224
-             └──────┘             └──────────┘      │
-                 │          Tempo, Loki, Prometheus │
-                 └──────────────┬───────────────────┘
-                                ▼
-                           ┌─────────┐
-                           │ Grafana │
-                           └─────────┘
+ Quelle                                    Eingang                     Speicher
+ Apps per OTLP :4317 / :4318          ─┐                            ┌─▶ Tempo        Traces
+ /var/log, Journal, Docker-Logs       ─┤                            ├─▶ Prometheus   Metriken
+ Host- und Container-Metriken         ─┼──▶ Alloy ──────────────────┼─▶ Loki         Logs
+ pprof von Alloy, Loki, Tempo, Prom.  ─┘                            └─▶ Pyroscope    Profile
+ Jaeger :14268, Zipkin :9411          ────────────────────────────────▶ Tempo
+ Filebeat :5044, Logback :5000,
+ Fluentd :24224                       ────▶ Logstash ─────────────────▶ Loki
+
+ Tempo (Metrics Generator) ──▶ Prometheus ──▶ Alertmanager ◀── Loki (Ruler)
+ Grafana liest aus Prometheus, Loki, Tempo, Pyroscope und Alertmanager.
 ```
 
-Die OTLP-Ports 4317 und 4318 auf dem Host gehören zu Tempo. Anwendungen auf dem Host senden ihre Traces deshalb direkt an Tempo. Durch Alloy laufen nur Traces von Containern im Compose-Netz, die `alloy:4317` als Ziel nutzen.
+Auf dem Host nimmt Alloy OTLP an den Ports 4317 (gRPC) und 4318 (HTTP) an und verteilt nach Signal. Traces gehen an Tempo, Metriken an Prometheus, Logs an Loki. Jaeger und Zipkin gehen weiterhin direkt an Tempo.
 
 ---
 
@@ -42,14 +32,18 @@ Die OTLP-Ports 4317 und 4318 auf dem Host gehören zu Tempo. Anwendungen auf dem
 | **Loki** | `grafana/loki` | Log-Aggregation und -Abfrage |
 | **Tempo** | `grafana/tempo` | Distributed Tracing Backend |
 | **Prometheus** | `prom/prometheus` | Metriken-Scraping und -Speicherung |
-| **Alloy** | `grafana/alloy` | Collector: Host- und Docker-Logs an Loki, Host-Metriken an Prometheus, OTLP aus dem Compose-Netz an Tempo |
+| **Alloy** | `grafana/alloy` | Collector: OTLP-Eingang für alle Signale, Host-Logs, Journal und Docker-Logs an Loki, Host- und Container-Metriken an Prometheus, Profile an Pyroscope |
+| **Pyroscope** | `grafana/pyroscope` | Speicher für Profile (CPU, Speicher, Goroutinen) |
 | **Alertmanager** | `prom/alertmanager` | Alert-Routing und -Benachrichtigung |
 | **Logstash** | `grafana/logstash-output-loki` | nimmt Logs von Filebeat, Logback und Fluentd/Fluent Bit an und schreibt sie nach Loki |
+| **Logstash-Exporter** | `kuskoman/logstash-exporter` | übersetzt die Monitoring-API von Logstash in Prometheus-Metriken |
 | **Memcached** | `memcached` | Cache für Tempo Frontend-Search |
 | **init** | `busybox` | setzt vor dem Start von Tempo den Besitzer des Volumes `tempo-data` auf `10001:10001` und beendet sich dann |
 | **k6-tracing** *(optional)* | `xk6-client-tracing` | Synthetischer Trace-Generator |
 
-Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml). Tempo läuft als User `10001`, Docker legt das Volume aber als `root` an. Ohne den Container `init` kann Tempo nicht in sein Volume schreiben. `docker compose ps -a` zeigt `init` deshalb mit dem Status `Exited (0)`, das ist kein Fehler. Memcached ist nur im Compose-Netz erreichbar, Compose veröffentlicht keinen Port.
+Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml). Tempo läuft als User `10001`, Docker legt das Volume aber als `root` an. Ohne den Container `init` kann Tempo nicht in sein Volume schreiben. `docker compose ps -a` zeigt `init` deshalb mit dem Status `Exited (0)`, das ist kein Fehler. Memcached und der Logstash-Exporter sind nur im Compose-Netz erreichbar, Compose veröffentlicht für sie keinen Port.
+
+Alle Dienste außer `init` haben `restart: unless-stopped` und starten nach einem Neustart des Hosts wieder. Prometheus, Alertmanager, Grafana, Alloy, Logstash und Memcached haben einen Healthcheck, `docker compose ps` zeigt dann `(healthy)`. Die Images von Loki, Tempo, Pyroscope und dem Logstash-Exporter enthalten weder Shell noch `wget` oder `curl`, deshalb fehlt dort der Healthcheck. Tempo, Alloy und Grafana starten erst, wenn der Healthcheck von Prometheus grün ist.
 
 ### k6-tracing (optional)
 
@@ -61,9 +55,11 @@ Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml). Tempo 
 
 Alloy übernimmt mehrere Aufgaben und ersetzt Promtail:
 
-- **Traces**: Empfängt OTLP (gRPC + HTTP) unter `alloy:4317` und `alloy:4318` im Compose-Netz und leitet an Tempo weiter
-- **Logs**: Liest `/var/log/*log` vom Host und die Logs aller Docker-Container über den Docker-Socket und sendet sie an Loki
-- **Host Metriken**: Erfasst Node-Metriken (entspricht node_exporter) und sendet an Prometheus
+- **OTLP**: nimmt Traces, Metriken und Logs auf dem Host an Port 4317 (gRPC) und 4318 (HTTP) an, im Compose-Netz unter `alloy:4317` und `alloy:4318`. Traces gehen an Tempo, Metriken an den OTLP-Eingang von Prometheus, Logs an den OTLP-Eingang von Loki.
+- **Logs**: liest `/var/log/*log` und das systemd-Journal des Hosts sowie die Logs aller Docker-Container über den Docker-Socket. Aus Docker-Logs im JSON- oder logfmt-Format übernimmt Alloy `level`, `trace_id` und `span_id` als Structured Metadata.
+- **Host-Metriken**: erfasst Node-Metriken (entspricht node_exporter).
+- **Container-Metriken**: erfasst CPU, Speicher, Netz und Datenträger aller Docker-Container (entspricht cAdvisor).
+- **Profile**: holt die pprof-Profile von Alloy, Loki, Tempo und Prometheus und schreibt sie nach Pyroscope.
 
 Konfiguration: [shared/config.alloy](shared/config.alloy)
 
@@ -116,10 +112,11 @@ Alle Daten werden in benannten Docker Volumes gespeichert und überleben `docker
 | `prometheus-data` | Prometheus | Metriken-Daten |
 | `grafana-data` | Grafana | Dashboards, Einstellungen |
 | `alertmanager-data` | Alertmanager | Silences, Notification-Log |
+| `pyroscope-data` | Pyroscope | Profile |
 
 **Achtung:** `docker compose down -v` löscht alle Volumes unwiderruflich.
 
-Die Speicher löschen alte Daten selbst: Tempo nach 24 Stunden, Loki nach 7 Tagen, Prometheus nach 15 Tagen (Default). Details und die zugehörigen Einstellungen stehen in [config/config.md](config/config.md#aufbewahrung).
+Die Speicher löschen alte Daten selbst: Tempo nach 24 Stunden, Loki nach 7 Tagen, Prometheus nach 15 Tagen (`--storage.tsdb.retention.time=15d`). Details und die zugehörigen Einstellungen stehen in [config/config.md](config/config.md#aufbewahrung).
 
 ---
 
@@ -137,14 +134,17 @@ Die Speicher löschen alte Daten selbst: Tempo nach 24 Stunden, Loki nach 7 Tage
 | **Loki Ready** | http://localhost:3100/ready | Readiness Check |
 | **Loki Metrics** | http://localhost:3100/metrics | Loki interne Metriken |
 | **Logstash API** | http://localhost:9600/_node/stats/pipelines | Pipeline-Statistik von Logstash |
+| **Pyroscope** | http://localhost:4040 | Profile, API für SDKs |
+| **OTLP** | localhost:4317 (gRPC), http://localhost:4318 (HTTP) | Eingang von Alloy für Traces, Metriken und Logs |
 
 ---
 
 ## Voraussetzungen
 
 - Linux-Host mit Docker Engine und dem Compose-Plugin (`docker compose`, nicht `docker-compose`).
-- Freie Ports auf dem Host: 3000, 3100, 3200, 4317, 4318, 5000, 5044, 9090, 9093, 9095, 9411, 9600, 12345, 14268, 24224.
-- Alloy bindet `/proc`, `/sys`, `/`, `/var/log` und `/var/run/docker.sock` des Hosts read-only ein. Unter Docker Desktop (macOS, Windows) gehören diese Pfade zur Linux-VM von Docker Desktop. Host-Metriken und Logs beschreiben dann diese VM und nicht den Rechner.
+- Freie Ports auf dem Host: 3000, 3100, 3200, 4040, 4317, 4318, 5000, 5044, 9090, 9093, 9095, 9411, 9600, 12345, 14268, 24224.
+- Alloy bindet `/proc`, `/sys`, `/`, `/var/log`, `/etc/machine-id`, `/var/lib/docker`, `/var/run/docker.sock` und `/run/containerd/containerd.sock` des Hosts read-only ein und läuft im PID-Namespace des Hosts (`pid: host`). Fehlt einer der Pfade, startet der Container nicht. Unter Docker Desktop (macOS, Windows) gehören diese Pfade zur Linux-VM von Docker Desktop. Host-Metriken und Logs beschreiben dann diese VM und nicht den Rechner.
+- Das Journal liest Alloy aus `/var/log/journal`. Ohne persistentes Journal (nur `/run/log/journal`) bleibt `{job="journal"}` leer.
 - Für die Kubernetes-Anbindung müssen die Cluster-Nodes die Ports 3100, 4317 und 9090 des Hosts erreichen (siehe [kubernetes.md](kubernetes.md)).
 
 ---
@@ -156,7 +156,7 @@ Der Stack ist für ein lokales Netz oder einen Entwicklungsrechner gebaut und ha
 - Grafana läuft mit anonymem Zugang in der Rolle `Admin` und ohne Login-Formular (`GF_AUTH_ANONYMOUS_ENABLED`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin`, `GF_AUTH_DISABLE_LOGIN_FORM`). Wer Port 3000 erreicht, kann Datenquellen abfragen und Einstellungen ändern.
 - Prometheus, Loki (`auth_enabled: false`), Tempo, Alertmanager, Alloy und Logstash prüfen keine Anmeldung. Jeder mit Netzzugang kann Daten lesen und, über Remote Write, Loki-Push, OTLP und die Logstash-Eingänge, auch Daten schreiben. Die Eingänge von Logstash nehmen Daten unverschlüsselt an.
 - Docker veröffentlicht die Ports auf allen Netzwerkschnittstellen des Hosts. Docker trägt dafür eigene iptables-Regeln ein, die Regeln von `ufw` oder `firewalld` greifen für diese Ports nicht.
-- Alloy hat Zugriff auf den Docker-Socket. Das `:ro` im Mount verhindert keine API-Aufrufe, Zugriff auf den Socket entspricht Root-Rechten auf dem Host. Alloy läuft im Container außerdem als `root`.
+- Alloy hat Zugriff auf den Docker- und den containerd-Socket. Das `:ro` im Mount verhindert keine API-Aufrufe, Zugriff auf die Sockets entspricht Root-Rechten auf dem Host. Alloy läuft im Container außerdem als `root` und mit `pid: host`, sieht also alle Prozesse des Hosts. Beides braucht cAdvisor für die Container-Metriken.
 
 Soll der Stack außerhalb eines vertrauenswürdigen Netzes laufen, gehören davor mindestens ein Reverse Proxy mit Authentifizierung und TLS, und die Ports sollten nur an `127.0.0.1` gebunden sein (zum Beispiel `"127.0.0.1:3000:3000"`).
 
@@ -185,18 +185,25 @@ docker compose down -v
 
 ## Daten senden
 
-### Traces via OTLP
+### OTLP: Traces, Metriken und Logs
 
-Anwendungen auf dem Host senden Traces an diese Ports. Sie landen direkt bei Tempo, ohne die Alloy-Pipeline:
+Anwendungen auf dem Host senden alle drei Signale an Alloy:
 
 ```
 OTLP gRPC:    localhost:4317
 OTLP HTTP:    localhost:4318
+```
+
+Alloy schickt Traces an Tempo, Metriken an Prometheus (`/api/v1/otlp`) und Logs an Loki (`/otlp`). Das Resource-Attribut `service.name` wird in Prometheus zum Label `job`, in Loki zum Label `service_name`. Trace-ID und Span-ID eines Log-Eintrags speichert Loki als Structured Metadata `trace_id` und `span_id`, Grafana verlinkt darüber auf den Trace.
+
+Jaeger und Zipkin nimmt Tempo direkt an:
+
+```
 Jaeger HTTP:  localhost:14268
 Zipkin:       localhost:9411
 ```
 
-Anwendungen in einem Container im Compose-Netz nutzen stattdessen `alloy:4317` (gRPC) oder `alloy:4318` (HTTP). Dann laufen die Traces durch die Alloy-Pipeline in [shared/config.alloy](shared/config.alloy).
+Container im Compose-Netz nutzen `alloy:4317` (gRPC) oder `alloy:4318` (HTTP).
 
 ### Eigene Anwendung anbinden
 
@@ -207,11 +214,11 @@ export OTEL_SERVICE_NAME=my-app
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
 export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=none
-export OTEL_LOGS_EXPORTER=none
+export OTEL_METRICS_EXPORTER=otlp
+export OTEL_LOGS_EXPORTER=otlp
 ```
 
-Die Metriken- und Log-Exporter stehen auf `none`, weil der Stack Metriken und Logs auf anderen Wegen einsammelt (Scrape bzw. Docker-Logs, siehe unten). Ohne diese Einstellung versuchen manche SDKs, auch Metriken per OTLP an Port 4317 zu senden, und Tempo lehnt sie ab.
+Läuft die Anwendung in einem Container und schreibt ihre Logs zusätzlich nach stdout, sammelt Alloy sie auch über den Docker-Socket ein. Jede Zeile steht dann zweimal in Loki. In dem Fall `OTEL_LOGS_EXPORTER=none` setzen oder die Konsolenausgabe abschalten. Dasselbe gilt für Metriken, wenn Prometheus die Anwendung zusätzlich über einen eigenen Job scrapt.
 
 Für einen Container, der im selben Compose-Netz laufen soll, als eigener Service in `docker-compose.yaml` oder in einer zweiten Compose-Datei:
 
@@ -223,8 +230,8 @@ services:
       - OTEL_SERVICE_NAME=my-app
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
-      - OTEL_METRICS_EXPORTER=none
-      - OTEL_LOGS_EXPORTER=none
+      - OTEL_METRICS_EXPORTER=otlp
+      - OTEL_LOGS_EXPORTER=none   # Logs kommen über stdout und den Docker-Socket
     networks:
       - lgtm
 
@@ -236,11 +243,11 @@ networks:
 
 Der Block `networks` ist nur bei einer separaten Compose-Datei nötig. `lgtm_default` ist das Default-Netz dieses Stacks, der Name setzt sich aus dem Projektnamen (Verzeichnisname `lgtm`) und `_default` zusammen. `docker network ls` zeigt den tatsächlichen Namen.
 
-Die Logs eines solchen Containers sammelt Alloy automatisch über den Docker-Socket ein, in Grafana unter `{container="<containername>"}`.
+Die Logs eines solchen Containers sammelt Alloy automatisch über den Docker-Socket ein, in Grafana unter `{container="<containername>"}` oder `{compose_service="my-app"}`.
 
 ### Metriken einer Anwendung
 
-Prometheus scrapt nur die Jobs aus [shared/prometheus.yaml](shared/prometheus.yaml). Für eine Anwendung mit `/metrics`-Endpunkt im Compose-Netz einen Job ergänzen und Prometheus neu starten:
+Metriken per OTLP brauchen keine Konfiguration, siehe oben. Daneben scrapt Prometheus die Jobs aus [shared/prometheus.yaml](shared/prometheus.yaml). Für eine Anwendung mit `/metrics`-Endpunkt im Compose-Netz einen Job ergänzen und Prometheus neu starten:
 
 ```yaml
 scrape_configs:
@@ -256,7 +263,18 @@ Für Java-Anwendungen ohne eigenen Metrik-Endpunkt liegt unter [java-agent/](jav
 
 ### Logs
 
-Alloy liest automatisch alle Dateien, deren Name auf `log` endet, direkt in `/var/log` des Hosts und schickt sie an Loki. Unterverzeichnisse wie `/var/log/nginx/` erfasst das Muster nicht, ebenso wenig das systemd-Journal. Dazu kommen die Logs aller Docker-Container. Für eigene Log-Pfade [shared/config.alloy](shared/config.alloy) anpassen:
+Alloy sammelt diese Logs ohne weitere Konfiguration ein:
+
+| Quelle | Labels in Loki | Hinweis |
+|---|---|---|
+| Dateien in `/var/log`, deren Name auf `log` endet | `job="varlogs"`, `filename` | keine Unterverzeichnisse wie `/var/log/nginx/` |
+| systemd-Journal des Hosts | `job="journal"`, `unit`, `host_name`, `level` | beim ersten Start höchstens die letzten 12 Stunden |
+| alle Docker-Container | `container`, `compose_service`, `compose_project` | `level`, `trace_id` und `span_id` aus JSON- und logfmt-Zeilen als Structured Metadata |
+| OTLP | `service_name` und weitere Resource-Attribute | siehe [OTLP](#otlp-traces-metriken-und-logs) |
+
+Bei Docker-Logs erkennt Alloy JSON an einer öffnenden geschweiften Klammer am Zeilenanfang und logfmt an `level=` oder `lvl=`. Gesucht werden die Felder `level`, `lvl`, `severity` und `log.level` sowie `trace_id`, `traceId`, `traceID` und `trace.id`. Zeilen in anderen Formaten gehen unverändert durch.
+
+Für eigene Log-Pfade [shared/config.alloy](shared/config.alloy) anpassen:
 
 ```alloy
 local.file_match "my_app" {
@@ -332,7 +350,17 @@ pipeline:
 
 ### Dashboards
 
-Grafana provisioniert beim Start die Dashboards „Node Exporter Full“ (Host-Metriken) und „Alertmanager“. Die JSON-Dateien liegen unter [shared/dashboards/](shared/dashboards/).
+Grafana provisioniert beim Start diese Dashboards aus [shared/dashboards/](shared/dashboards/):
+
+| Dashboard | Inhalt |
+|---|---|
+| LGTM Stack | Zustand aller Scrape-Targets, aktive Alerts, Eingang von Loki, Tempo, Prometheus und Logstash, Remote Write von Alloy, CPU und Speicher der Stack-Container |
+| Services (RED) | Rate, Fehlerquote und p95-Latenz pro Service und Operation aus Tempos Span-Metriken, dazu Logs und langsame oder fehlerhafte Traces |
+| Docker-Container | CPU, Speicher, Netz und Datenträger pro Container aus cAdvisor, dazu die Container-Logs |
+| Node Exporter Full | Host-Metriken |
+| Alertmanager | Zustand des Alertmanagers |
+
+Die ersten drei erzeugt [scripts/build_dashboards.py](scripts/build_dashboards.py). Änderungen gehören in das Skript, danach `uv run scripts/build_dashboards.py` aufrufen. „Node Exporter Full“ und „Alertmanager“ sind importierte Community-Dashboards.
 
 ### Traces erkunden
 
@@ -344,124 +372,111 @@ Grafana provisioniert beim Start die Dashboards „Node Exporter Full“ (Host-M
 ### Logs erkunden
 
 1. **Explore** → Datenquelle **Loki**
-2. Label-Filter: `{job="varlogs"}` für System-Logs, `{container="alloy"}` für Docker-Logs
-3. Mit LogQL filtern, z.B.: `{job="varlogs"} |= "error"`
+2. Label-Filter: `{job="varlogs"}` für Logdateien, `{job="journal"}` für das Journal, `{compose_service="alloy"}` für Docker-Logs
+3. Mit LogQL filtern, z.B.: `{job="journal"} |= "error"` oder `{compose_service=~".+"} | level="error"`
 
 ### Metriken erkunden
 
 1. **Explore** → Datenquelle **Prometheus**
 2. Tempo-generierte Metriken z.B.: `rate(traces_spanmetrics_calls_total[5m])`
 3. Host-Metriken von Alloy z.B.: `rate(node_cpu_seconds_total{mode!="idle"}[5m])`
-4. Status aller Scrape-Targets: `up`
-
-Container-Metriken wie `container_cpu_usage_seconds_total` gibt es in diesem Stack nicht, dafür fehlt ein cAdvisor. Im Kubernetes-Setup scrapt Alloy cAdvisor über das kubelet, dort sind diese Metriken vorhanden.
+4. Container-Metriken z.B.: `sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[5m]))`
+5. Status aller Scrape-Targets: `up`
 
 ### Metrik Targets überprüfen
 1. http://localhost:9090/targets öffnen
 
-### Traces mit Metriken verknüpfen (Exemplars)
+### Profile erkunden
 
-Prometheus startet mit `--enable-feature=exemplar-storage`, und Tempo schickt mit seinen Span-Metriken Exemplars mit (`send_exemplars: true`). In Grafana erscheinen sie unter **Explore → Prometheus** als Punkte im Graph, wenn in den Query-Optionen **Exemplars** eingeschaltet ist.
+**Drilldown → Profiles** in Grafana oder **Explore** → Datenquelle **Pyroscope**. Von Anfang an sind dort Alloy, Loki, Tempo, Prometheus und Pyroscope selbst zu sehen. Alloy holt die pprof-Profile der ersten vier, Pyroscope profiliert sich selbst.
 
-Den Sprung vom Exemplar zum Trace bietet Grafana erst an, wenn die Prometheus-Datenquelle die Trace-ID einer Datenquelle zuordnet. Diese Zuordnung fehlt in [shared/grafana-datasources.yaml](shared/grafana-datasources.yaml) bisher. Sie gehört unter `jsonData` der Datenquelle Prometheus:
+Eigene Anwendungen schicken Profile mit einem Pyroscope-SDK oder dem Pyroscope-Java-Agent an `http://localhost:4040`, aus dem Compose-Netz an `http://pyroscope:4040`. Der Name der Anwendung muss zum `service.name` der Traces passen, damit Grafana vom Span zum Profil springen kann.
 
-```yaml
-  jsonData:
-    httpMethod: GET
-    exemplarTraceIdDestinations:
-      - name: traceID
-        datasourceUid: tempo
-```
+### Verknüpfungen zwischen den Signalen
 
-`traceID` ist der Label-Name, unter dem Tempos Metrics Generator die Trace-ID in die Exemplars schreibt.
+[shared/grafana-datasources.yaml](shared/grafana-datasources.yaml) verbindet die Datenquellen miteinander:
 
-Danach `docker compose restart grafana`.
+| Von | Nach | Weg |
+|---|---|---|
+| Span (Tempo) | Logs (Loki) | gleicher `service_name`, Zeitfenster um den Span, Zeilen mit der Trace-ID |
+| Span (Tempo) | Metriken (Prometheus) | Request-Rate, Fehlerrate und p95-Latenz des Service aus den Span-Metriken |
+| Span (Tempo) | Profil (Pyroscope) | CPU-Profil desselben `service_name` |
+| Logzeile (Loki) | Trace (Tempo) | Structured Metadata `trace_id` oder eine Trace-ID im Text der Zeile |
+| Exemplar (Prometheus) | Trace (Tempo) | Label `traceID` in den Exemplars von Tempos Span-Metriken |
+
+Exemplars erscheinen unter **Explore → Prometheus** als Punkte im Graph, wenn in den Query-Optionen **Exemplars** eingeschaltet ist. Prometheus speichert sie, weil es mit `--enable-feature=exemplar-storage` startet und Tempo sie mitschickt (`send_exemplars: true`).
+
+Der Sprung von Span zu Logs findet nur Zeilen, deren `service_name` in Loki zum `service.name` des Traces passt. Bei OTLP-Logs ist das immer so. Für Docker-Logs setzt Loki `service_name` aus dem Containernamen, dann muss der Container so heißen wie der Service.
 
 ---
 
 ## Alerting
 
-Alerts werden in Prometheus als Regeln definiert und über Alertmanager geroutet.
+Prometheus und der Ruler von Loki werten Regeln aus und schicken ausgelöste Alerts an den Alertmanager.
 
-### Alert-Regel anlegen
+### Mitgelieferte Regeln
 
-Neue Datei `config/alerts.yaml` anlegen:
+[shared/prometheus-rules.yaml](shared/prometheus-rules.yaml) (Prometheus, PromQL):
+
+| Alert | Bedingung |
+|---|---|
+| `TargetDown` | ein Scrape-Target ist seit 2 Minuten nicht erreichbar |
+| `AlloyRemoteWriteFailing` | Alloy kann seit 5 Minuten keine Metriken an Prometheus schreiben |
+| `LokiDiscardingSamples` | Loki verwirft seit 5 Minuten Logzeilen, etwa wegen Rate-Limits |
+| `LogstashDown` | der Logstash-Exporter erreicht die Monitoring-API von Logstash nicht |
+| `HostDiskSpaceLow` | weniger als 10 % frei auf einem beschreibbaren Dateisystem des Hosts |
+| `HostMemoryLow` | weniger als 10 % Arbeitsspeicher verfügbar |
+| `HostHighCpuLoad` | CPU seit 15 Minuten über 90 % |
+| `ContainerHighMemory` | ein Container nutzt über 90 % seines Speicherlimits |
+| `SpanErrorRateHigh` | mehr als 5 % fehlerhafte Spans bei einem Service |
+
+[config/loki-rules/alerts.yaml](config/loki-rules/alerts.yaml) (Loki-Ruler, LogQL):
+
+| Alert | Bedingung |
+|---|---|
+| `HighErrorLogRate` | mehr als 50 Fehlerzeilen in 5 Minuten bei einem `service_name` |
+| `HostOomKill` | der Kernel meldet im Journal einen OOM-Kill |
+
+Die Schwellwerte sind Startwerte für einen einzelnen Host.
+
+### Eigene Regeln
+
+Neue Prometheus-Regeln kommen als weitere Gruppe in `shared/prometheus-rules.yaml`, Loki-Regeln als weitere Datei in `config/loki-rules/`. Vorher prüfen:
+
+```bash
+uv run scripts/tests.py --only static
+```
+
+Geänderte Regeln wirken nach `docker compose restart prometheus` bzw. `docker compose restart loki`. Ein Beispiel für eine Prometheus-Regel:
 
 ```yaml
-groups:
-  - name: example
+  - name: my-app
     rules:
-      - alert: HighErrorRate
-        expr: rate(traces_spanmetrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]) > 0.1
-        for: 2m
+      - alert: MyAppSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(traces_spanmetrics_latency_bucket{service="my-app"}[5m]))) > 1
+        for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Hohe Fehlerrate bei {{ $labels.service }}"
-          description: "Fehlerrate: {{ $value | humanizePercentage }}"
-
-      - alert: TargetDown
-        expr: up == 0
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Scrape-Target nicht erreichbar: {{ $labels.job }} ({{ $labels.instance }})"
-```
-
-`TargetDown` meldet jeden Job aus `shared/prometheus.yaml`, den Prometheus eine Minute lang nicht scrapen kann, zum Beispiel einen gestoppten Loki- oder Tempo-Container.
-
-Dann in [shared/prometheus.yaml](shared/prometheus.yaml) einbinden:
-
-```yaml
-rule_files:
-  - /etc/prometheus/alerts.yaml
-```
-
-Und in [docker-compose.yaml](docker-compose.yaml) das Volume mounten:
-
-```yaml
-prometheus:
-  volumes:
-    - ./config/alerts.yaml:/etc/prometheus/alerts.yaml
+          summary: "my-app antwortet langsam (p95 {{ $value | humanizeDuration }})"
 ```
 
 ### Alertmanager konfigurieren
 
-Empfänger und Routen in [config/alertmanager.yaml](config/alertmanager.yaml) definieren:
+[config/alertmanager.yaml](config/alertmanager.yaml) schickt alle Alerts an den Receiver `null` ohne Ziel. Alertmanager zeigt sie dann nur an und verschickt nichts. In der Datei stehen auskommentiert ein Webhook- und ein E-Mail-Receiver sowie eine Route für `severity="critical"`. Zum Einschalten die Kommentarzeichen entfernen, die Adressen eintragen, den Receiver unter `route.receiver` oder in der Route setzen und Alertmanager neu starten:
 
-```yaml
-global:
-  smtp_smarthost: 'localhost:25'
-
-route:
-  receiver: default
-  group_by: [alertname, severity]
-  group_wait: 30s
-  group_interval: 5m
-  repeat_interval: 4h
-  routes:
-    - match:
-        severity: critical
-      receiver: oncall
-
-receivers:
-  - name: default
-    email_configs:
-      - to: 'team@example.com'
-        from: 'alertmanager@example.com'
-
-  - name: oncall
-    webhook_configs:
-      - url: 'http://oncall-service/webhook'
+```bash
+docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yaml
+docker compose restart alertmanager
 ```
 
-Die mitgelieferte `config/alertmanager.yaml` hat nur den Receiver `null` ohne Ziel. Bis ein echter Receiver eingetragen ist, zeigt Alertmanager Alerts nur an und verschickt nichts. Die übrigen Einstellungen beschreibt [config/config.md](config/config.md#alertmanageryaml).
+Die übrigen Einstellungen beschreibt [config/config.md](config/config.md#alertmanageryaml).
 
 ### Alert-Status prüfen
 
-- Aktive Alerts: http://localhost:9090/alerts
-- Routing und Silences: http://localhost:9093
+- Regeln und aktive Alerts von Prometheus: http://localhost:9090/alerts
+- Regeln von Loki: http://localhost:3100/prometheus/api/v1/rules
+- Routing und Silences: http://localhost:9093, in Grafana unter **Alerting** mit der Datenquelle **Alertmanager**
 
 ---
 
@@ -482,14 +497,17 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 ```
 ├── config/                     # Erklärung: config/config.md
 │   ├── alertmanager.yaml       # Alertmanager Routen und Receiver
-│   ├── loki-config.yaml        # Loki Storage, Schema, Pattern Ingester
+│   ├── loki-config.yaml        # Loki Storage, Schema, Pattern Ingester, Ruler
+│   ├── loki-rules/alerts.yaml  # Alert-Regeln für den Loki-Ruler (LogQL)
 │   ├── logstash.conf           # Logstash-Pipeline: Filebeat, Logback, Fluentd → Loki
+│   ├── logstash-exporter.yml   # Ziel und Port des Logstash-Exporters
 │   └── tempo.yaml              # Tempo Distributor, Ingester, Metrics Generator
 ├── shared/                     # Erklärung: shared/shared.md
-│   ├── config.alloy            # Alloy Pipeline (Traces, Logs, Docker, Host-Metriken)
+│   ├── config.alloy            # Alloy Pipeline (OTLP, Logs, Journal, Docker, Host- und Container-Metriken, Profile)
 │   ├── dashboards/             # Grafana Dashboard-Provisioning (dashboards.yaml) + Dashboard JSONs
-│   ├── grafana-datasources.yaml# Grafana Datasource-Provisioning
-│   └── prometheus.yaml         # Prometheus Scrape-Config
+│   ├── grafana-datasources.yaml# Grafana Datasource-Provisioning mit Verknüpfungen
+│   ├── prometheus.yaml         # Prometheus Scrape-Config, OTLP-Eingang
+│   └── prometheus-rules.yaml   # Alert-Regeln für Prometheus
 ├── kubernetes/                 # Erklärung: kubernetes/kubernetes-crds.md
 │   ├── namespace.yaml          # Namespace monitoring
 │   ├── rbac.yaml               # ServiceAccount, ClusterRole
@@ -507,12 +525,15 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 │   ├── jmx_config.yml          # JMX-Exporter-Regeln für Hadoop
 │   └── java-agent.md           # Einbindung und exportierte Metriken
 ├── scripts/
+│   ├── build_dashboards.py     # erzeugt die Dashboards LGTM Stack, Services und Docker-Container
 │   ├── logstash_pipelines.py   # zeigt geladene und genutzte Logstash-Pipelines
-│   └── testdata.py             # schickt Test-Logs an alle Logstash-Eingänge
+│   ├── testdata.py             # schickt Test-Logs an alle Logstash-Eingänge
+│   └── tests.py                # prüft Konfiguration, Erreichbarkeit und Datenfluss des Stacks
 ├── ca/
 │   └── ca.pem                  # Homelab-Root-CA für Prometheus per TLS
 ├── kubernetes.md               # Anbindung eines Kubernetes-Clusters
 ├── troubleshooting-*.md        # Runbooks für Alloy, Grafana, Loki, Prometheus, Tempo
+├── update.sh                   # sucht neue Image-Versionen für docker-compose.yaml
 └── docker-compose.yaml
 ```
 
@@ -520,7 +541,16 @@ Was in `config/` liegt, beschreibt [config/config.md](config/config.md). Was in 
 
 ## Updates
 
-Alle Images sind in [docker-compose.yaml](docker-compose.yaml) auf eine feste Version gesetzt. So hebt man eine Version an:
+Alle Images sind in [docker-compose.yaml](docker-compose.yaml) auf eine feste Version gesetzt. Neue Versionen findet [update.sh](update.sh):
+
+```bash
+./update.sh            # neue Tags anzeigen
+./update.sh --apply    # neue Tags in docker-compose.yaml eintragen
+```
+
+Das Skript fragt Docker Hub und ghcr.io ab und berücksichtigt nur Tags mit demselben Präfix (`v`), gleich vielen Versionsteilen und demselben Suffix wie der aktuelle Tag. Auf `1.38.0-glibc` folgt also `1.39.0-glibc`, nicht `1.39.0` oder `latest`.
+
+So hebt man eine Version an:
 
 1. Die Release Notes zwischen alter und neuer Version lesen. Loki und Tempo benennen Konfigurationsschlüssel zwischen Minor-Versionen um oder entfernen sie. Dann startet der Container mit einem Fehler zur Konfigurationsdatei in `config/`.
 2. Den Tag in `docker-compose.yaml` ändern.
@@ -539,6 +569,29 @@ Die Volumes bleiben dabei erhalten. Vor einem Update über mehrere Major-Version
 Beim Neuerstellen des Alloy-Containers vergisst Alloy, wie weit es die Dateien in `/var/log` gelesen hat, und liest sie erneut (siehe [troubleshooting-alloy.md](troubleshooting-alloy.md#doppelte-oder-alte-log-zeilen-nach-neuerstellen-des-containers)).
 
 Das Helm-Chart unter `helm/alloy-lgtm/` hat eine eigene Alloy-Version in `appVersion` in `Chart.yaml`. Sie ist unabhängig vom Compose-Stack und muss separat angehoben werden.
+
+---
+
+## Tests
+
+[scripts/tests.py](scripts/tests.py) prüft den Stack in drei Stufen:
+
+| Stufe | Prüfungen |
+|---|---|
+| `static` | `docker compose config`, `promtool check config` mit Regeln, `amtool check-config`, `loki -verify-config` mit Regeln, `alloy fmt`, Dashboard-JSON. Die Werkzeuge laufen in den Images aus `docker-compose.yaml`, es läuft nichts dauerhaft. |
+| `availability` | Ready-Endpunkte, alle Scrape-Targets `up`, Auswertung der Alert-Regeln in Prometheus und Loki, Datenquellen und Verknüpfungen in Grafana, alle PromQL-Abfragen der Dashboards |
+| `dataflow` | Traces, Metriken und Logs per OTLP an Alloy und zurück aus Tempo, Prometheus und Loki, Span-Metriken, Test-Logs über alle Logstash-Eingänge, Logstash-Exporter, Docker-Logs mit `level`, Journal, Host- und Container-Metriken, Profile in Pyroscope |
+
+```bash
+uv run scripts/tests.py                       # laufenden Stack prüfen
+uv run scripts/tests.py --only static         # nur die Konfiguration prüfen, ohne laufenden Stack
+uv run scripts/tests.py --isolated            # eigenen Test-Stack starten, prüfen und löschen
+uv run scripts/tests.py --isolated --keep     # Test-Stack danach laufen lassen
+```
+
+`--isolated` startet das Compose-Projekt `lgtm-test`. Alle Host-Ports liegen dort auf `127.0.0.1` und sind um 20000 verschoben (Grafana unter http://localhost:23000), feste Containernamen entfallen. Der eigentliche Stack kann also gleichzeitig laufen. Am Ende löscht das Skript die Container und Volumes von `lgtm-test`. `--port-offset` prüft einen Stack mit anderer Verschiebung.
+
+Bei der Prüfung des laufenden Stacks schreibt das Skript Testdaten hinein, nämlich einen Trace, eine Metrik `lgtm_tests_checks_total` und eine Logzeile unter `service.name=lgtm-tests-<zufall>` sowie je fünf Events der erfundenen Services aus `testdata.py` über Logstash. Der Exit-Code ist 1, wenn eine Prüfung fehlschlägt. Fehlt das Journal, gibt es nur eine Warnung.
 
 ---
 
