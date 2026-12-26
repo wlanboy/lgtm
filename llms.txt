@@ -1,0 +1,72 @@
+# lgtm
+
+> Lokaler Observability-Stack mit Docker Compose auf Basis von Grafana, Loki, Tempo, Prometheus, Alloy und Pyroscope, dazu Manifeste und ein Helm-Chart, um einen Kubernetes-Cluster per Alloy-DaemonSet anzubinden.
+
+Alloy ist der zentrale Collector. Er nimmt OTLP auf 4317 (gRPC) und 4318 (HTTP) an und verteilt Traces an Tempo, Metriken an Prometheus und Logs an Loki. Außerdem liest er `/var/log/*log`, das systemd-Journal und die Logs aller Docker-Container, erfasst Host- und Container-Metriken und schickt pprof-Profile an Pyroscope. Jaeger und Zipkin gehen direkt an Tempo. Logstash nimmt Logs von Filebeat, Logback und Fluentd/Fluent Bit an und schreibt sie nach Loki. Tempo erzeugt Span-Metriken und Service Graphs per Remote Write in Prometheus. Prometheus und der Loki-Ruler schicken Alerts an den Alertmanager, dessen einziger Receiver `null` kein Ziel hat.
+
+Voraussetzungen: Linux-Host mit Docker Engine und Compose-Plugin, freie Host-Ports 3000, 3100, 3200, 4040, 4317, 4318, 5000, 5044, 9090, 9093, 9095, 9411, 9600, 12345, 14268, 24224. Alloy bindet Host-Pfade (`/proc`, `/sys`, `/`, `/var/log`, Docker- und containerd-Socket) read-only ein und läuft mit `pid: host`. Der Stack hat keine Zugangskontrolle. Grafana läuft anonym mit der Rolle `Admin`, alle anderen Dienste prüfen keine Anmeldung, und die Ports liegen auf allen Schnittstellen.
+
+Anwendung: `docker compose up -d`, Stop mit `docker compose down` (Volumes bleiben), `docker compose down -v` löscht alle Daten. Neue Image-Versionen zeigt `./update.sh`, `./update.sh --apply` trägt sie ein. Tests mit `uv run scripts/tests.py` (Stufen `static`, `availability`, `dataflow`), `--isolated` startet einen eigenen Test-Stack `lgtm-test` mit um 20000 verschobenen Ports auf `127.0.0.1`. Kubernetes: `kubectl apply -f kubernetes/<datei>.yaml` oder `helm install alloy helm/alloy-lgtm --set lgtmHost=<ip> --set istio.enabled=true|false`.
+
+Dienste und Ports:
+
+- `grafana`: 3000
+- `prometheus`: 9090
+- `alertmanager`: 9093
+- `loki`: 3100
+- `tempo`: 3200 (HTTP), 9095 (gRPC), 14268 (Jaeger), 9411 (Zipkin)
+- `alloy`: 12345 (UI), 4317 und 4318 (OTLP)
+- `pyroscope`: 4040
+- `logstash`: 5044 (Beats), 5000 (Logback JSON über TCP), 24224 (Forward), 9600 (Monitoring-API)
+- `logstash-exporter`, `memcached`: nur im Compose-Netz
+- `init`: setzt den Besitzer von `tempo-data` auf `10001:10001` und beendet sich
+- `k6-tracing`: synthetischer Trace-Generator, startet mit dem Stack; für eigene Traces aus `docker-compose.yaml` entfernen
+
+## Docs
+
+- [readme.md](https://github.com/wlanboy/lgtm/blob/main/readme.md): Architektur, Komponenten, URLs, Voraussetzungen, Sicherheit, Daten senden, Grafana, Alerting, Updates, Tests, Troubleshooting
+- [kubernetes.md](https://github.com/wlanboy/lgtm/blob/main/kubernetes.md): Anbindung eines Kubernetes-Clusters per Alloy-DaemonSet, mit Manifesten oder Helm, optional Istio und Prometheus per TLS
+- [kubernetes/kubernetes-crds.md](https://github.com/wlanboy/lgtm/blob/main/kubernetes/kubernetes-crds.md): Beschreibung der Manifeste unter `kubernetes/`
+- [helm/alloy-helm-chart.md](https://github.com/wlanboy/lgtm/blob/main/helm/alloy-helm-chart.md): Beschreibung des Helm-Charts `alloy-lgtm`
+- [config/config.md](https://github.com/wlanboy/lgtm/blob/main/config/config.md): Dateien unter `config/`, Aufbewahrung, Logstash-Labels, Alertmanager
+- [shared/shared.md](https://github.com/wlanboy/lgtm/blob/main/shared/shared.md): Dateien unter `shared/` und wer sie nutzt
+- [java-agent/java-agent.md](https://github.com/wlanboy/lgtm/blob/main/java-agent/java-agent.md): JMX-Exporter-Regeln für Hadoop, vom Compose-Stack nicht genutzt
+- [troubleshooting-alloy.md](https://github.com/wlanboy/lgtm/blob/main/troubleshooting-alloy.md): Runbook Alloy
+- [troubleshooting-grafana.md](https://github.com/wlanboy/lgtm/blob/main/troubleshooting-grafana.md): Runbook Grafana
+- [troubleshooting-loki.md](https://github.com/wlanboy/lgtm/blob/main/troubleshooting-loki.md): Runbook Loki
+- [troubleshooting-prometheus.md](https://github.com/wlanboy/lgtm/blob/main/troubleshooting-prometheus.md): Runbook Prometheus
+- [troubleshooting-tempo.md](https://github.com/wlanboy/lgtm/blob/main/troubleshooting-tempo.md): Runbook Tempo
+
+## Compose und Konfiguration
+
+- [docker-compose.yaml](https://github.com/wlanboy/lgtm/blob/main/docker-compose.yaml): alle Dienste mit festen Image-Versionen, Volumes und Healthchecks
+- [shared/config.alloy](https://github.com/wlanboy/lgtm/blob/main/shared/config.alloy): Alloy-Pipeline für OTLP, Logs, Journal, Docker, Host- und Container-Metriken, Profile
+- [shared/prometheus.yaml](https://github.com/wlanboy/lgtm/blob/main/shared/prometheus.yaml): Scrape-Config und OTLP-Eingang
+- [shared/prometheus-rules.yaml](https://github.com/wlanboy/lgtm/blob/main/shared/prometheus-rules.yaml): Alert-Regeln für Prometheus
+- [shared/grafana-datasources.yaml](https://github.com/wlanboy/lgtm/blob/main/shared/grafana-datasources.yaml): Datenquellen mit Verknüpfungen zwischen Traces, Logs, Metriken und Profilen
+- [shared/dashboards/](https://github.com/wlanboy/lgtm/tree/main/shared/dashboards): Dashboard-Provisioning und Dashboards LGTM Stack, Services, Docker-Container, Node Exporter, Alertmanager
+- [config/loki-config.yaml](https://github.com/wlanboy/lgtm/blob/main/config/loki-config.yaml): Loki-Storage, Schema, Pattern Ingester, Ruler
+- [config/loki-rules/alerts.yaml](https://github.com/wlanboy/lgtm/blob/main/config/loki-rules/alerts.yaml): Alert-Regeln für den Loki-Ruler
+- [config/tempo.yaml](https://github.com/wlanboy/lgtm/blob/main/config/tempo.yaml): Tempo mit Metrics Generator
+- [config/alertmanager.yaml](https://github.com/wlanboy/lgtm/blob/main/config/alertmanager.yaml): Routen und Receiver, Beispiele auskommentiert
+- [config/logstash.conf](https://github.com/wlanboy/lgtm/blob/main/config/logstash.conf): Logstash-Pipeline von Filebeat, Logback und Fluentd nach Loki
+- [config/logstash-exporter.yml](https://github.com/wlanboy/lgtm/blob/main/config/logstash-exporter.yml): Ziel und Port des Logstash-Exporters
+
+## Kubernetes
+
+- [kubernetes/](https://github.com/wlanboy/lgtm/tree/main/kubernetes): Namespace, RBAC, ConfigMap (mit und ohne Istio), DaemonSet, Service, Events, Istio-Telemetry und TLS zu Prometheus
+- [helm/alloy-lgtm/](https://github.com/wlanboy/lgtm/tree/main/helm/alloy-lgtm): Helm-Chart als Gegenstück zu `kubernetes/`
+- [helm/alloy-lgtm/values.yaml](https://github.com/wlanboy/lgtm/blob/main/helm/alloy-lgtm/values.yaml): Werte des Charts, darunter `lgtmHost` und `istio.enabled`
+- [ca/ca.pem](https://github.com/wlanboy/lgtm/blob/main/ca/ca.pem): Root-Zertifikat der Homelab-CA, nur für Prometheus per TLS
+
+## Skripte
+
+- [update.sh](https://github.com/wlanboy/lgtm/blob/main/update.sh): neue Image-Tags von Docker Hub und ghcr.io suchen und optional eintragen
+- [scripts/tests.py](https://github.com/wlanboy/lgtm/blob/main/scripts/tests.py): prüft Konfiguration, Erreichbarkeit und Datenfluss
+- [scripts/build_dashboards.py](https://github.com/wlanboy/lgtm/blob/main/scripts/build_dashboards.py): erzeugt die Dashboards LGTM Stack, Services und Docker-Container
+- [scripts/logstash_pipelines.py](https://github.com/wlanboy/lgtm/blob/main/scripts/logstash_pipelines.py): zeigt geladene und genutzte Logstash-Pipelines
+- [scripts/testdata.py](https://github.com/wlanboy/lgtm/blob/main/scripts/testdata.py): schickt Test-Logs an alle Logstash-Eingänge
+
+## Optional
+
+- [java-agent/jmx_config.yml](https://github.com/wlanboy/lgtm/blob/main/java-agent/jmx_config.yml): JMX-Exporter-Regeln für HDFS und YARN

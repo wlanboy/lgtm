@@ -39,17 +39,17 @@ Auf dem Host nimmt Alloy OTLP an den Ports 4317 (gRPC) und 4318 (HTTP) an und ve
 | **Logstash-Exporter** | `kuskoman/logstash-exporter` | übersetzt die Monitoring-API von Logstash in Prometheus-Metriken |
 | **Memcached** | `memcached` | Cache für Tempo Frontend-Search |
 | **init** | `busybox` | setzt vor dem Start von Tempo den Besitzer des Volumes `tempo-data` auf `10001:10001` und beendet sich dann |
-| **k6-tracing** *(optional)* | `xk6-client-tracing` | Synthetischer Trace-Generator |
+| **k6-tracing** | `xk6-client-tracing` | Synthetischer Trace-Generator für Demos, startet mit dem Stack |
 
 Die Image-Versionen stehen in [docker-compose.yaml](docker-compose.yaml). Tempo läuft als User `10001`, Docker legt das Volume aber als `root` an. Ohne den Container `init` kann Tempo nicht in sein Volume schreiben. `docker compose ps -a` zeigt `init` deshalb mit dem Status `Exited (0)`, das ist kein Fehler. Memcached und der Logstash-Exporter sind nur im Compose-Netz erreichbar, Compose veröffentlicht für sie keinen Port.
 
 Alle Dienste außer `init` haben `restart: unless-stopped` und starten nach einem Neustart des Hosts wieder. Prometheus, Alertmanager, Grafana, Alloy, Logstash und Memcached haben einen Healthcheck, `docker compose ps` zeigt dann `(healthy)`. Die Images von Loki, Tempo, Pyroscope und dem Logstash-Exporter enthalten weder Shell noch `wget` oder `curl`, deshalb fehlt dort der Healthcheck. Tempo, Alloy und Grafana starten erst, wenn der Healthcheck von Prometheus grün ist.
 
-### k6-tracing (optional)
+### k6-tracing
 
-`k6-tracing` sendet kontinuierlich synthetische Traces an Tempo und ist nur für Demo- und Testzwecke gedacht. Damit sind sofort Traces in Grafana sichtbar, ohne eine eigene Anwendung instrumentieren zu müssen.
+`k6-tracing` sendet kontinuierlich synthetische Traces an Tempo und ist nur für Demo- und Testzwecke gedacht. Damit sind sofort Traces in Grafana sichtbar, ohne eine eigene Anwendung instrumentieren zu müssen. Der Dienst hat kein Compose-Profil, `docker compose up -d` startet ihn also immer mit.
 
-**Eigene Anwendungen senden Traces?** Dann `k6-tracing` aus `docker-compose.yaml` entfernen, sonst mischen sich synthetische Traces unter die eigenen.
+**Eigene Anwendungen senden Traces?** Dann `k6-tracing` aus `docker-compose.yaml` entfernen, sonst mischen sich synthetische Traces unter die eigenen. Für einen kurzen Test reicht `docker compose stop k6-tracing`. Das nächste `docker compose up -d` startet den Dienst wieder.
 
 ### Alloy als zentraler Collector
 
